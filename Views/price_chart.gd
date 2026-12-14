@@ -1,0 +1,235 @@
+extends Control
+## 绘制全局和结算行情图，并提供坐标轴、折线裁剪与成交标记的共用绘制逻辑。
+
+const UI := preload("res://Views/ui.gd")
+const GRID := Color("30414f")
+const CURVE_WIDTH := 2.0
+
+var _duration: float
+var _decimals: int
+var _points := PackedVector2Array()
+var _trades: Array = []
+var _axis_font_size := 13
+var _compact := false
+var _show_viewport := false
+var _viewport_window := Vector2.ZERO
+
+
+## 初始化横轴与报价精度，并在调整尺寸时重绘。[br]
+## [param config] 为控制器提供的展示配置。[br]
+## [param compact] 启用侧栏图规格和精简刻度，默认使用大图规格。
+func setup(config: Dictionary, compact: bool = false) -> void:
+	_duration = config.trading_duration
+	_decimals = config.price_decimals
+	_compact = compact
+	_show_viewport = compact and config.chart.show_overview_viewport
+	_axis_font_size = 11 if compact else 13
+	custom_minimum_size = Vector2(145, 78) if compact else Vector2(240, 230)
+	size_flags_vertical = Control.SIZE_EXPAND_FILL
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	clip_contents = true
+	resized.connect(queue_redraw)
+
+
+## 保存本次绘制的数据，并请求在下一次绘制回调中刷新。
+## [param data] 包含 [code]points[/code] 报价点序列和 [code]trades[/code] 成交数组。报价点的横坐标为交易秒数，纵坐标为单份价格。
+func display(data: Dictionary) -> void:
+	_points = data.points
+	_trades = data.trades
+	queue_redraw()
+
+
+## 清空已保存的数据，并请求重画以移除上一局的曲线和标记。
+func clear() -> void:
+	_points = PackedVector2Array()
+	_trades = []
+	_viewport_window = Vector2.ZERO
+	queue_redraw()
+
+
+## 更新侧栏全局图的观察窗口高亮。[br]
+## [param window] 的 X 和 Y 分别是实时图当前的绝对起止秒数。高亮取该窗口与本局时间范围的交集。
+func set_viewport_window(window: Vector2) -> void:
+	if _show_viewport:
+		var visible := window.clamp(Vector2.ZERO, Vector2(_duration, _duration))
+		if visible != _viewport_window:
+			_viewport_window = visible
+			queue_redraw()
+
+
+## 根据已公开报价计算全局图价格范围，包含单点和横盘时的留白。
+## 返回纵轴下限与上限。调用方需先确认存在公开报价。
+func _published_price_range() -> Vector2:
+	var low := _points[0].y
+	var high := low
+	for point in _points:
+		low = minf(low, point.y)
+		high = maxf(high, point.y)
+	# 单点和横盘时也留出纵轴范围，确保价格映射的分母大于零。
+	var padding := maxf((high - low) * 0.12, maxf(absf(high) * 0.0075, 2.0 * pow(10.0, -_decimals)))
+	return Vector2(low - padding, high + padding)
+
+
+## 绘制全局或结算行情图及成交标记，侧栏图使用紧凑刻度和较小的标记。
+func _draw() -> void:
+	if _points.is_empty():
+		return
+	var prices := _published_price_range()
+	var last_tick := UI.seconds_text(_duration) + "s"
+	var plot := _plot_rect(prices, last_tick)
+	if not plot.has_area():
+		return
+	var domain := Rect2(0.0, prices.x, _duration, prices.y - prices.x)
+	if _show_viewport and _viewport_window.y > _viewport_window.x:
+		var left := plot.position.x + _viewport_window.x / _duration * plot.size.x
+		var width := (_viewport_window.y - _viewport_window.x) / _duration * plot.size.x
+		draw_rect(Rect2(left, plot.position.y, width, plot.size.y), Color(UI.ACCENT, 0.12))
+
+	var price_divisions := 2 if _compact else 4
+	for i in range(price_divisions + 1):
+		var fraction := float(i) / price_divisions
+		_draw_y_tick(plot, fraction, _format_price(lerpf(prices.y, prices.x, fraction)))
+	var time_divisions := 2 if _compact else 6
+	for i in range(time_divisions + 1):
+		var fraction := float(i) / time_divisions
+		_draw_x_tick(plot, fraction, UI.seconds_text(_duration * fraction) + "s")
+	_draw_curve(plot, domain, _points[-1].x)
+	draw_circle(_project(_points[-1], plot, domain), 3.0 if _compact else 4.0, UI.TEXT, true, -1.0, true)
+	_draw_trade_markers(plot, domain, _duration)
+
+
+## 为轴标签预留空间。[br]
+## [param prices] 依次为价格下限和上限，[param right_tick] 为横轴最宽的右侧标签。[br]
+## [param minimum_left] 为绘图区最小左边距，允许实时图在报价变化时保持布局稳定。[br]
+## 返回控件内有效的绘图区。空间不足时返回空矩形。
+func _plot_rect(prices: Vector2, right_tick: String, minimum_left: float = 0.0) -> Rect2:
+	var left := maxf(minimum_left, maxf(_text_width(_format_price(prices.x)), _text_width(_format_price(prices.y))) + 9.0)
+	var right := maxf(14.0, _text_width(right_tick) * 0.5 + 2.0)
+	var top := 8.0 if _compact else 13.0
+	var bottom := 17.0 if _compact else 30.0
+	var extent := Vector2(size.x - left - right, size.y - top - bottom)
+	return Rect2(Vector2(left, top), extent) if extent.x > 0.0 and extent.y > 0.0 else Rect2()
+
+
+## 绘制一条横向价格网格线及其标签。[br]
+## [param plot] 为绘图区，[param fraction] 为自上而下的比例，[param caption] 为刻度文本。
+## [param emphasized] 控制是否突出当前价格刻度。
+func _draw_y_tick(plot: Rect2, fraction: float, caption: String, emphasized: bool = false) -> void:
+	var y := plot.position.y + plot.size.y * fraction
+	draw_line(Vector2(plot.position.x, y), Vector2(plot.end.x, y), Color(UI.ACCENT, 0.4) if emphasized else GRID)
+	draw_string(get_theme_default_font(), Vector2(plot.position.x - _text_width(caption) - 6.0, y + 4.0), caption,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, _axis_font_size, UI.ACCENT if emphasized else UI.MUTED)
+
+
+## 绘制一条竖向时间网格线及其标签。[br]
+## [param plot] 为绘图区，[param fraction] 为从左到右的比例，[param caption] 为刻度文本。
+## [param emphasized] 控制是否突出当前时间参考线。
+func _draw_x_tick(plot: Rect2, fraction: float, caption: String, emphasized: bool = false) -> void:
+	var x := plot.position.x + plot.size.x * fraction
+	draw_line(Vector2(x, plot.position.y), Vector2(x, plot.end.y), Color(UI.ACCENT, 0.5) if emphasized else GRID)
+	draw_string(get_theme_default_font(), Vector2(x - _text_width(caption) * 0.5, plot.end.y + (13.0 if _compact else 20.0)), caption,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, _axis_font_size, UI.ACCENT if emphasized else UI.MUTED)
+
+
+## 生成窗口内可绘制的行情线段。[br]
+## [param domain] 以时间为横轴、价格为纵轴，[param known_until] 为已到达的交易秒数。[br]
+## [param held_price] 为当前生效报价。传入数值时，将最后一笔已知报价延续到当前时间。[br]
+## 返回按相邻端点成对排列的裁剪后坐标。
+func _curve_segments(domain: Rect2, known_until: float, held_price: float = NAN) -> PackedVector2Array:
+	var segments := PackedVector2Array()
+	if _points.is_empty() or _points[0].x > known_until:
+		return segments
+	var previous := _points[0]
+	for i in range(1, _points.size()):
+		var point := _points[i]
+		# 先按时间排除未经公开的点，避免用未来端点计算裁剪交点。
+		if point.x > known_until:
+			break
+		if point.x >= domain.position.x:
+			_append_clipped(segments, previous, point, domain)
+		previous = point
+	if not is_nan(held_price) and previous.x < known_until:
+		_append_clipped(segments, previous, Vector2(known_until, held_price), domain)
+	return segments
+
+
+## 将裁剪后的行情线段投影至绘图区，用圆形接点减少急转处的尖刺。[br]
+## [param plot] 为绘图区，[param domain] 为数据窗口，[param known_until] 为可用行情的最晚秒数。[br]
+## [param held_price] 为可延续到当前时刻的报价，默认不延续。
+func _draw_curve(plot: Rect2, domain: Rect2, known_until: float, held_price: float = NAN) -> void:
+	var segments := _curve_segments(domain, known_until, held_price)
+	if segments.is_empty():
+		return
+	var width := 1.4 if _compact else CURVE_WIDTH
+	for i in range(segments.size()):
+		segments[i] = _project(segments[i], plot, domain)
+	draw_multiline(segments, UI.TEXT, width, true)
+	for i in range(0, segments.size(), 2):
+		draw_circle(segments[i], width * 0.5, UI.TEXT, true, -1.0, true)
+
+
+## 使用成交时刻和成交价定位标记，画出绿色买入和红色卖出箭头，并裁剪越过绘图区的部分。侧栏规格使用较小的箭头。[br]
+## [param plot] 为控件内的绘图区，[param domain] 为时间和价格的数据窗口，[param known_until] 为可画成交的最晚秒数，含该时刻。
+func _draw_trade_markers(plot: Rect2, domain: Rect2, known_until: float) -> void:
+	if _trades.is_empty():
+		return
+	var boundary := PackedVector2Array([plot.position, Vector2(plot.end.x, plot.position.y), plot.end, Vector2(plot.position.x, plot.end.y)])
+	var half_width := 3.5 if _compact else 5.0
+	var height := 7.0 if _compact else 11.0
+
+	for trade: Dictionary in _trades:
+		var point := Vector2(trade.time, trade.price)
+		if point.x < domain.position.x or point.x > known_until or point.x > domain.end.x or point.y < domain.position.y or point.y > domain.end.y:
+			continue
+		var anchor := _project(point, plot, domain)
+		var bought: bool = trade.side == "Buy"
+		var tail := height if bought else -height
+		var marker := PackedVector2Array([anchor, anchor + Vector2(-half_width, tail), anchor + Vector2(half_width, tail)])
+		if plot.has_point(marker[1]) and plot.has_point(marker[2]):
+			draw_colored_polygon(marker, UI.ACCENT if bought else UI.LOSS)
+			marker.append(anchor)
+			draw_polyline(marker, UI.BACKGROUND, -1.0)
+		else:
+			for clipped in Geometry2D.intersect_polygons(marker, boundary):
+				draw_colored_polygon(clipped, UI.ACCENT if bought else UI.LOSS)
+
+
+## 求线段从两个坐标轴进入和离开窗口的参数区间，并写入实际交点。[br]
+## [param segments] 接收两个有效端点，[param start] 和 [param finish] 为线段端点，[param domain] 为数据窗口。
+static func _append_clipped(segments: PackedVector2Array, start: Vector2, finish: Vector2, domain: Rect2) -> void:
+	var direction := finish - start
+	var enter := 0.0
+	var exit := 1.0
+	for axis in range(2):
+		if direction[axis] == 0.0:
+			if start[axis] < domain.position[axis] or start[axis] > domain.end[axis]:
+				return
+			continue
+		var a: float = (domain.position[axis] - start[axis]) / direction[axis]
+		var b: float = (domain.end[axis] - start[axis]) / direction[axis]
+		enter = maxf(enter, minf(a, b))
+		exit = minf(exit, maxf(a, b))
+		if enter >= exit:
+			return
+	segments.append(start.lerp(finish, enter))
+	segments.append(start.lerp(finish, exit))
+
+
+## 把时间与价格映射到控件局部坐标。[br]
+## [param point] 为交易秒数与价格，[param plot] 为绘图区，[param domain] 为时间与价格窗口。[br]
+## 返回投影位置。价格越高，返回的纵坐标越小。
+func _project(point: Vector2, plot: Rect2, domain: Rect2) -> Vector2:
+	return Vector2(
+		plot.position.x + (point.x - domain.position.x) / domain.size.x * plot.size.x,
+		plot.end.y - (point.y - domain.position.y) / domain.size.y * plot.size.y
+	)
+
+
+## 按图表轴标签的字号测量 [param value]，返回控件逻辑像素宽度。
+func _text_width(value: String) -> float:
+	return get_theme_default_font().get_string_size(value, HORIZONTAL_ALIGNMENT_LEFT, -1, _axis_font_size).x
+
+
+## 按配置给 [param value] 保留价格小数位，返回用于纵轴的报价文本。
+func _format_price(value: float) -> String:
+	return "%.*f" % [_decimals, value]
