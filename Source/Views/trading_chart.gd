@@ -1,4 +1,4 @@
-extends "res://Views/price_chart.gd"
+extends "res://Source/Views/price_chart.gd"
 ## 在固定跨度的时间窗和纵轴死区内绘制已公开报价、成交和持仓成本。
 ##
 ## 横轴根据会话时间决定何时滚动，纵轴读取控制器计算的观察中心。现价参考线和成本指示器共用同一个绘制坐标系。
@@ -96,13 +96,14 @@ func _draw() -> void:
 	var times := time_window()
 	var prices := price_window()
 	var width: float = _chart_settings.horizontal_duration
-	var reserved_price := _format_price(-10000.0)
-	var plot := _plot_rect(prices, UI.seconds_text(_duration + width) + "s", _text_width(reserved_price) + 9.0)
+	var reserved_price := _format_price(_chart_style.live_axis_reserved_price)
+	var minimum_left: float = _text_width(reserved_price) + _chart_style.price_axis_label_padding
+	var plot := _plot_rect(prices, UI.seconds_text(_duration + width) + "s", minimum_left)
 	if not plot.has_area():
 		return
 	var domain := Rect2(times.x, prices.x, width, prices.y - prices.x)
 	var now := _project(Vector2(_time, _quote.market_price_value), plot, domain)
-	draw_rect(Rect2(now.x, plot.position.y, plot.end.x - now.x, plot.size.y), Color(UI.BACKGROUND, 0.55))
+	draw_rect(Rect2(now.x, plot.position.y, plot.end.x - now.x, plot.size.y), Color(UI.BACKGROUND, _chart_style.future_area_opacity))
 	if _chart_settings.show_dead_zone_debug:
 		_draw_dead_zone_debug(plot, domain)
 	_draw_axes(plot, domain, now)
@@ -110,7 +111,7 @@ func _draw() -> void:
 	_draw_curve(plot, domain, _time, _quote.market_price_value)
 	_draw_trade_markers(plot, domain, _time)
 	_draw_cost(plot, domain)
-	draw_circle(now, 4.0, UI.TEXT, true, -1.0, true)
+	draw_circle(now, _dimensions.point_radius, UI.TEXT, true, -1.0, true)
 
 
 ## 绘制绝对时间刻度、价格轴及对齐真实报价点的两条参考线。[br]
@@ -121,16 +122,19 @@ func _draw_axes(plot: Rect2, domain: Rect2, now: Vector2) -> void:
 	for i in range(ceili(domain.position.x / time_step), floori(domain.end.x / time_step) + 1):
 		var seconds := i * time_step
 		_draw_x_tick(plot, (seconds - domain.position.x) / domain.size.x, UI.seconds_text(seconds) + "s")
-	draw_line(Vector2(now.x, plot.position.y), Vector2(now.x, plot.end.y), Color(UI.ACCENT, 0.5))
+	draw_line(Vector2(now.x, plot.position.y), Vector2(now.x, plot.end.y), Color(UI.ACCENT, _chart_style.time_highlight_opacity))
 	var font := get_theme_default_font()
-	draw_string(font, Vector2(now.x - _text_width("NOW") * 0.5, plot.position.y + font.get_ascent(_axis_font_size) + 2.0),
-		"NOW", HORIZONTAL_ALIGNMENT_LEFT, -1, _axis_font_size, UI.ACCENT)
+	var now_text := UI.text("now")
+	var now_label := Vector2(now.x - _text_width(now_text) * 0.5,
+		plot.position.y + font.get_ascent(_axis_font_size) + _chart_style.live_label_gap)
+	draw_string(font, now_label,
+		now_text, HORIZONTAL_ALIGNMENT_LEFT, -1, _axis_font_size, UI.ACCENT)
 
 	var center := _vertical_state.x
 	var price_range: float = _chart_settings.price_range
 	var price_step: float = _chart_settings.price_grid_interval
 	var now_fraction := (now.y - plot.position.y) / plot.size.y
-	var label_gap := (font.get_height(_axis_font_size) + 2.0) / plot.size.y
+	var label_gap: float = (font.get_height(_axis_font_size) + _chart_style.live_label_gap) / plot.size.y
 	_draw_background_price_tick(plot, 0.0, center + price_range, now_fraction, label_gap)
 	for i in range(1, ceili(price_range / price_step)):
 		var offset := i * price_step
@@ -153,7 +157,7 @@ func _draw_background_price_tick(plot: Rect2, fraction: float, price: float, now
 ## 调试时绘制横轴两条阈值线、逻辑死区以及实际绘制范围。[br]
 ## [param plot] 为绘图区，[param domain] 为当前实际绘制的绝对时间和价格范围。逻辑死区在该范围内投影并裁剪。
 func _draw_dead_zone_debug(plot: Rect2, domain: Rect2) -> void:
-	var color := Color(UI.MUTED, 0.7)
+	var color := Color(UI.MUTED, _chart_style.dead_zone_guide_opacity)
 	for ratio: float in [_chart_settings.initial_position_ratio, _chart_settings.follow_position_ratio]:
 		var x := plot.position.x + ratio * plot.size.x
 		draw_dashed_line(Vector2(x, plot.position.y), Vector2(x, plot.end.y), color)
@@ -161,12 +165,13 @@ func _draw_dead_zone_debug(plot: Rect2, domain: Rect2) -> void:
 	var logical_center := _vertical_state.y
 	var upper := _project(Vector2(_time, logical_center + dead_zone), plot, domain).y
 	var lower := _project(Vector2(_time, logical_center - dead_zone), plot, domain).y
-	draw_rect(plot.intersection(Rect2(plot.position.x, upper, plot.size.x, lower - upper)), Color(UI.ACCENT, 0.10))
+	draw_rect(plot.intersection(Rect2(plot.position.x, upper, plot.size.x, lower - upper)), Color(UI.ACCENT, _chart_style.dead_zone_opacity))
 	for y: float in [upper, lower, plot.get_center().y]:
 		if y >= plot.position.y and y <= plot.end.y:
 			draw_dashed_line(Vector2(plot.position.x, y), Vector2(plot.end.x, y), color)
-	var caption := "%.2f–%.2fs   ¥%.2f–%.2f" % [domain.position.x, domain.end.x, domain.position.y, domain.end.y]
-	draw_string(get_theme_default_font(), plot.position + Vector2(7, 17), caption,
+	var caption := UI.text("chart_debug_range") % [domain.position.x, domain.end.x, domain.position.y, domain.end.y]
+	var label_offset := Vector2(_chart_style.debug_label_x, _chart_style.debug_label_y)
+	draw_string(get_theme_default_font(), plot.position + label_offset, caption,
 		HORIZONTAL_ALIGNMENT_LEFT, -1, _axis_font_size, UI.MUTED)
 
 
@@ -179,20 +184,20 @@ func _draw_cost(plot: Rect2, domain: Rect2) -> void:
 	var color := UI.sign_color(_quote.unrealized_sign)
 	var caption := ""
 	if _chart_settings.show_cost_label:
-		caption = "成本 " + UI.money(_quote.average_cost)
+		caption = UI.text("cost_caption") % UI.money(_quote.average_cost)
 		if _chart_settings.show_return_rate and not String(_quote.position_return_rate).is_empty():
 			caption += " · " + String(_quote.position_return_rate)
 	var y: float
 	match indicator:
 		CostIndicator.ABOVE_RANGE:
 			y = plot.position.y
-			caption = "▲ " + caption
+			caption = UI.text("cost_above") + caption
 		CostIndicator.BELOW_RANGE:
 			y = plot.end.y
-			caption = "▼ " + caption
+			caption = UI.text("cost_below") + caption
 		_:
 			y = clampf(_project(Vector2(_time, _quote.average_cost_value), plot, domain).y, plot.position.y, plot.end.y)
-			draw_dashed_line(Vector2(plot.position.x, y), Vector2(plot.end.x, y), color, -1.0, 6.0)
+			draw_dashed_line(Vector2(plot.position.x, y), Vector2(plot.end.x, y), color, -1.0, _chart_style.cost_dash_length)
 	if not caption.is_empty():
 		_draw_cost_label(plot, y, caption, color)
 
@@ -201,13 +206,15 @@ func _draw_cost(plot: Rect2, domain: Rect2) -> void:
 ## [param plot] 为绘图区，[param line_y] 为成本位置，[param caption] 为文字和可选箭头，[param color] 为盈利状态色。
 func _draw_cost_label(plot: Rect2, line_y: float, caption: String, color: Color) -> void:
 	var font := get_theme_default_font()
-	var width := minf(_text_width(caption) + 14.0, plot.size.x)
-	var height := font.get_height(_axis_font_size) + 6.0
-	var top := line_y - height - 3.0
+	var padding := Vector2(_chart_style.cost_label_horizontal_padding, _chart_style.cost_label_vertical_padding)
+	var line_gap: float = _chart_style.cost_label_line_gap
+	var width := minf(_text_width(caption) + padding.x * 2.0, plot.size.x)
+	var height := font.get_height(_axis_font_size) + padding.y * 2.0
+	var top := line_y - height - line_gap
 	if top < plot.position.y:
-		top = line_y + 3.0
+		top = line_y + line_gap
 	top = clampf(top, plot.position.y, plot.end.y - height)
 	var badge := Rect2(plot.end.x - width, top, width, height)
 	draw_rect(badge, UI.BACKGROUND)
-	draw_string(font, badge.position + Vector2(7.0, 3.0 + font.get_ascent(_axis_font_size)), caption,
-		HORIZONTAL_ALIGNMENT_LEFT, width - 14.0, _axis_font_size, color)
+	draw_string(font, badge.position + padding + Vector2(0.0, font.get_ascent(_axis_font_size)), caption,
+		HORIZONTAL_ALIGNMENT_LEFT, width - padding.x * 2.0, _axis_font_size, color)

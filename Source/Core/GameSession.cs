@@ -10,22 +10,40 @@ public enum GameState
     /// <summary>行情按时公开，玩家可提交买卖指令。</summary>
     Trading,
     /// <summary>交易已结束，账户及本局成交记录已冻结。</summary>
-    Settlement
+    Settlement,
+    /// <summary>保留倒计时或交易进度，直到玩家继续或结束本局。</summary>
+    Paused
 }
 
-/// <summary>交易截止时冻结的账户、完整行情和逐笔成交记录。</summary>
+/// <summary>触发本局结算的原因。</summary>
+public enum GameEndReason
+{
+    /// <summary>正式交易达到配置的截止时间。</summary>
+    TimeExpired,
+    /// <summary>玩家在暂停菜单中主动结束本局。</summary>
+    PlayerTerminated
+}
+
+/// <summary>结算时冻结的账户、已公开行情、成交记录、结束原因和时长。</summary>
 public sealed class SettlementData
 {
     /// <summary>保存结算账户与行情，复制成交列表以冻结本局记录。</summary>
     /// <param name="account">按最终报价估值的账户快照。</param>
-    /// <param name="prices">已由市场模块复制的完整只读行情，包含截止时刻的报价。</param>
+    /// <param name="prices">市场模块复制的只读行情，截止到最后一笔已公开报价。</param>
     /// <param name="trades">按成交顺序排列的账户记录，可以是实时只读视图。</param>
-    internal SettlementData(AccountSnapshot account, IReadOnlyList<PricePoint> prices, IReadOnlyList<TradeRecord> trades)
+    /// <param name="endReason">触发结算的原因。</param>
+    /// <param name="actualTradingDuration">已进行的正式交易时长，排除倒计时与暂停。</param>
+    /// <param name="configuredTradingDuration">本局原定的正式交易时长。</param>
+    internal SettlementData(AccountSnapshot account, IReadOnlyList<PricePoint> prices, IReadOnlyList<TradeRecord> trades,
+        GameEndReason endReason, TimeSpan actualTradingDuration, TimeSpan configuredTradingDuration)
     {
         Account = account;
         Prices = prices;
         // 行情已由市场模块复制。成交记录是账户列表的实时视图，结算时需要单独复制。
         Trades = Array.AsReadOnly(trades.ToArray());
+        EndReason = endReason;
+        ActualTradingDuration = actualTradingDuration;
+        ConfiguredTradingDuration = configuredTradingDuration;
     }
 
     /// <summary>按结算报价估值后的账户快照。</summary>
@@ -34,6 +52,12 @@ public sealed class SettlementData
     public IReadOnlyList<PricePoint> Prices { get; }
     /// <summary>按发生顺序冻结的全部成功成交。</summary>
     public IReadOnlyList<TradeRecord> Trades { get; }
+    /// <summary>本局是到时结束还是由玩家主动结束。</summary>
+    public GameEndReason EndReason { get; }
+    /// <summary>本局实际进行的正式交易时长。倒计时期间结束时为零。</summary>
+    public TimeSpan ActualTradingDuration { get; }
+    /// <summary>本局原定的正式交易时长。</summary>
+    public TimeSpan ConfiguredTradingDuration { get; }
 }
 
 /// <summary>协调单局阶段、行情公开、买卖和结算，供 Godot 入口与独立测试使用。</summary>
@@ -45,6 +69,7 @@ public sealed class GameSession
     private TradingAccount _account;
     private MarketSimulator? _market;
     private TimeSpan _tradingStart;
+    private TimeSpan _pausedAt;
 
     /// <summary>验证配置并创建处于等待状态的交易会话。</summary>
     /// <param name="config">会话各局共用的交易配置。</param>
@@ -65,9 +90,11 @@ public sealed class GameSession
     public GameConfig Config { get; }
     /// <summary>当前阶段，决定可用的会话操作。</summary>
     public GameState State { get; private set; }
-    /// <summary>自开盘起经过的时间，倒计时期间为零，结算时停在配置的交易时长。</summary>
+    /// <summary>暂停前的有效阶段。会话处于暂停以外的阶段时为 <see langword="null"/>。</summary>
+    public GameState? PreviousState { get; private set; }
+    /// <summary>自开盘起经过的交易时间，排除暂停。结算时保留实际结束时间。</summary>
     public TimeSpan TradingElapsed { get; private set; }
-    /// <summary>最近一次更新时距离开盘的时间，倒计时以外为零。</summary>
+    /// <summary>距离开盘的剩余时间，倒计时暂停时保留，开始交易或结算后为零。</summary>
     public TimeSpan CountdownRemaining { get; private set; }
     /// <summary>最近公开报价的零基索引。行情尚未初始化时为 <c>-1</c>。</summary>
     public int MarketIndex => _market?.Index ?? -1;
@@ -111,13 +138,60 @@ public sealed class GameSession
         return true;
     }
 
+    /// <summary>同步请求时刻的游戏进度，并冻结仍在倒计时或交易中的本局。</summary>
+    /// <returns>进入暂停时为 <see langword="true"/>。当前阶段不允许暂停或已到截止时间时为 <see langword="false"/>。</returns>
+    public bool RequestPause()
+    {
+        if (State is not (GameState.Countdown or GameState.Trading))
+            return false;
+
+        var now = _clock();
+        AdvanceTo(now);
+        if (State == GameState.Settlement)
+            return false;
+
+        PreviousState = State;
+        _pausedAt = now;
+        State = GameState.Paused;
+        return true;
+    }
+
+    /// <summary>将开盘时间基准顺延暂停经过的现实时间，并恢复暂停前的阶段。</summary>
+    /// <returns>恢复成功时为 <see langword="true"/>，当前未暂停时为 <see langword="false"/>。</returns>
+    public bool RequestResume()
+    {
+        if (State != GameState.Paused)
+            return false;
+
+        _tradingStart += _clock() - _pausedAt;
+        State = PreviousState!.Value;
+        PreviousState = null;
+        _pausedAt = TimeSpan.Zero;
+        return true;
+    }
+
+    /// <summary>使用暂停时的最后公开报价立即结束本局，保留持仓和已发生的成交。</summary>
+    /// <returns>首次从暂停进入提前结算时为 <see langword="true"/>，其他阶段为 <see langword="false"/>。</returns>
+    public bool RequestEndGame()
+    {
+        if (State != GameState.Paused)
+            return false;
+
+        Settle(GameEndReason.PlayerTerminated);
+        return true;
+    }
+
     /// <summary>读取当前单调时间，推进阶段与已到时的报价，并在交易截止时生成结算快照。</summary>
     public void Advance()
     {
-        if (State is GameState.Ready or GameState.Settlement)
-            return;
+        if (State is GameState.Countdown or GameState.Trading)
+            AdvanceTo(_clock());
+    }
 
-        var now = _clock();
+    /// <summary>把正在倒计时或交易的会话推进到给定时刻，供帧更新和暂停请求共用。</summary>
+    /// <param name="now">与开盘时间基准可比较的单调时间，包含现实暂停时间。</param>
+    private void AdvanceTo(TimeSpan now)
+    {
         if (State == GameState.Countdown)
         {
             CountdownRemaining = _tradingStart - now;
@@ -133,11 +207,7 @@ public sealed class GameSession
         TradingElapsed = TimeSpan.FromTicks(elapsedTicks);
         _market!.Advance(TradingElapsed);
         if (TradingElapsed == Config.TradingDuration)
-        {
-            // 此时已公开最终报价，快照中的剩余持仓也按该报价估值。
-            Settlement = new(Account, _market.Published, Trades);
-            State = GameState.Settlement;
-        }
+            Settle(GameEndReason.TimeExpired);
     }
 
     /// <summary>根据当前阶段和最近公开报价判断交易是否可用，供按钮状态查询。</summary>
@@ -158,12 +228,28 @@ public sealed class GameSession
             : null;
     }
 
+    /// <summary>冻结当前行情及按最后一笔公开报价估值的账户，并结束本局。只接受一次结算。</summary>
+    /// <param name="reason">触发结算的原因，由截止时间或玩家请求确定。</param>
+    private void Settle(GameEndReason reason)
+    {
+        if (Settlement is not null)
+            return;
+
+        Settlement = new(Account, _market!.Published, Trades, reason, TradingElapsed, Config.TradingDuration);
+        PreviousState = null;
+        _pausedAt = TimeSpan.Zero;
+        CountdownRemaining = TimeSpan.Zero;
+        State = GameState.Settlement;
+    }
+
     /// <summary>恢复初始现金，并清除本局的市场、计时和结算引用。调用方决定接下来的阶段。</summary>
     private void ClearRound()
     {
         _account = new(Config);
         _market = null;
         _tradingStart = TimeSpan.Zero;
+        _pausedAt = TimeSpan.Zero;
+        PreviousState = null;
         TradingElapsed = TimeSpan.Zero;
         CountdownRemaining = TimeSpan.Zero;
         Settlement = null;

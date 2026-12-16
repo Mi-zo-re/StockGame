@@ -20,6 +20,10 @@ var tests = new (string Name, Action Run)[]
     ("countdown and trading each get the full configured time", PhaseTiming),
     ("simultaneous deadline and trade settles without filling", Deadline),
     ("settlement data mark open positions to market and remain frozen", FrozenSettlement),
+    ("countdown pause preserves the fractional countdown and can settle with one quote", PauseCountdown),
+    ("trading pause freezes the account and preserves the interval to the next quote", PauseTrading),
+    ("early settlement uses the frozen account and excludes future quotes and fills", EarlySettlement),
+    ("a pause at the deadline settles normally exactly once", PauseAtDeadline),
     ("restart and return home reset all per-round data", ResetRound),
     ("cost overlay uses the render window and real account values", CostOverlayBoundaries),
     ("minimum follow only moves on a dead-zone break, including price jumps", MinimumFollow),
@@ -384,6 +388,141 @@ static void FrozenSettlement()
     Equal(account, result.Account);
     Equal(3, result.Trades.Count);
     Equal(75m, result.Prices[^1].Price);
+}
+
+// 用假时钟冻结两次倒计时，验证恢复保留小数秒，以及倒计时中结束的零时长结算。
+static void PauseCountdown()
+{
+    var rig = new Fixture();
+    var game = rig.Game;
+    Check(!game.RequestPause() && !game.RequestResume() && !game.RequestEndGame());
+    Check(game.Start(44));
+    rig.Seek(-1.25);
+    Check(game.RequestPause());
+    Equal(GameState.Paused, game.State);
+    Equal<GameState?>(GameState.Countdown, game.PreviousState);
+    Equal(TimeSpan.FromSeconds(1.25), game.CountdownRemaining);
+    rig.AddSeconds(91);
+    game.Advance();
+    Check(!game.RequestPause() && !game.Start(45) && !game.ReturnToReady());
+    Equal(TimeSpan.FromSeconds(1.25), game.CountdownRemaining);
+    Check(game.RequestResume() && !game.RequestResume());
+    rig.AddSeconds(0.75);
+    game.Advance();
+    Equal(GameState.Countdown, game.State);
+    Equal(TimeSpan.FromSeconds(0.5), game.CountdownRemaining);
+    Check(game.RequestPause());
+    rig.AddSeconds(10);
+    Check(game.RequestEndGame() && !game.RequestEndGame() && !game.RequestResume());
+    var result = game.Settlement!;
+    Equal(GameState.Settlement, game.State);
+    Equal<GameState?>(null, game.PreviousState);
+    Equal(TimeSpan.Zero, game.CountdownRemaining);
+    Equal(GameEndReason.PlayerTerminated, result.EndReason);
+    Equal(TimeSpan.Zero, result.ActualTradingDuration);
+    Equal(TimeSpan.FromSeconds(180), result.ConfiguredTradingDuration);
+    Check(result.Prices.SequenceEqual(new[] { new PricePoint(TimeSpan.Zero, 50m) }));
+    Check(result.Trades.Count == 0 && result.Account.Cash == 1000m && result.Account.PositionCount == 0
+        && result.Account.RealizedPnL == 0m && result.Account.UnrealizedPnL == 0m && result.Account.TotalPnL == 0m);
+}
+
+// 在 0.25 秒冻结行情与账户，暂停跨越现实截止时间后验证下一笔报价仍要等余下的 0.25 秒。
+static void PauseTrading()
+{
+    var rig = new Fixture();
+    rig.BeginTrading();
+    var game = rig.Game;
+    game.TryTrade(TradeSide.Buy);
+    var account = game.Account;
+    var trades = game.Trades.ToArray();
+    rig.Seek(0.25);
+    Check(game.RequestPause());
+    Equal<GameState?>(GameState.Trading, game.PreviousState);
+    rig.AddSeconds(200);
+    game.Advance();
+    foreach (var side in new[] { TradeSide.Buy, TradeSide.Sell })
+    {
+        Check(!game.CanTrade(side));
+        Equal<TradeRecord?>(null, game.TryTrade(side));
+    }
+    Equal(TimeSpan.FromSeconds(0.25), game.TradingElapsed);
+    Equal(0, game.MarketIndex);
+    Equal(account, game.Account);
+    Check(game.Trades.SequenceEqual(trades) && game.PublishedPrices.Count == 1 && game.Settlement == null);
+    Check(game.RequestResume());
+    Equal(GameState.Trading, game.State);
+    Equal<GameState?>(null, game.PreviousState);
+    Equal(TimeSpan.FromSeconds(0.25), game.TradingElapsed);
+    Check(game.CanTrade(TradeSide.Buy) && game.CanTrade(TradeSide.Sell));
+    rig.AddSeconds(0.125);
+    Check(game.RequestPause());
+    rig.AddSeconds(7);
+    Check(game.RequestResume());
+    rig.AddSeconds(0.0625);
+    game.Advance();
+    Equal(0, game.MarketIndex);
+    rig.AddSeconds(0.0625);
+    game.Advance();
+    Equal(TimeSpan.FromSeconds(0.5), game.TradingElapsed);
+    Equal(1, game.MarketIndex);
+    Equal(55m, game.Account.MarketPrice);
+}
+
+// 在两笔报价之间结束，验证按最后公开价估值，且重复请求与重开都无法修改原结算。
+static void EarlySettlement()
+{
+    var rig = new Fixture();
+    rig.BeginTrading();
+    var game = rig.Game;
+    Check(!game.RequestEndGame());
+    game.TryTrade(TradeSide.Buy);
+    game.TryTrade(TradeSide.Buy);
+    rig.Seek(0.5);
+    game.TryTrade(TradeSide.Sell);
+    rig.Seek(1.25);
+    Check(game.RequestPause());
+    var account = game.Account;
+    rig.AddSeconds(200);
+    Check(game.RequestEndGame() && !game.RequestEndGame() && !game.RequestResume());
+    var result = game.Settlement!;
+    Equal(GameEndReason.PlayerTerminated, result.EndReason);
+    Equal(TimeSpan.FromSeconds(1.25), result.ActualTradingDuration);
+    Equal(TimeSpan.FromSeconds(180), result.ConfiguredTradingDuration);
+    Equal(account, result.Account);
+    Equal(61m, result.Account.MarketPrice);
+    Equal(1, result.Account.PositionCount);
+    Equal(50m, result.Account.AverageCost);
+    Equal(1016m, result.Account.TotalEquity);
+    Equal(5m, result.Account.RealizedPnL);
+    Equal(11m, result.Account.UnrealizedPnL);
+    Equal(1.6m, result.Account.ReturnRate);
+    Equal(3, result.Prices.Count);
+    Equal(new PricePoint(TimeSpan.FromSeconds(1), 61m), result.Prices[^1]);
+    Equal(3, result.Trades.Count);
+    game.Advance();
+    Check(ReferenceEquals(result, game.Settlement) && game.Start(21));
+    Equal<GameState?>(null, game.PreviousState);
+    Equal(GameState.Countdown, game.State);
+    Check(game.Settlement == null && game.Trades.Count == 0 && game.PublishedPrices.Count == 1);
+    Check(result.Account == account && result.Prices.Count == 3 && result.Trades.Count == 3);
+}
+
+// 在截止时发出暂停请求，验证自然结束优先、包含最后报价，且后续请求不能改写结算。
+static void PauseAtDeadline()
+{
+    var rig = new Fixture(useGeneratedPrices: true);
+    rig.BeginTrading();
+    var game = rig.Game;
+    rig.Seek(180);
+    Check(!game.RequestPause());
+    var result = game.Settlement!;
+    Equal(GameState.Settlement, game.State);
+    Equal(GameEndReason.TimeExpired, result.EndReason);
+    Equal(game.Config.TradingDuration, result.ActualTradingDuration);
+    Equal(game.Config.TradingDuration, result.ConfiguredTradingDuration);
+    Equal(361, result.Prices.Count);
+    Check(!game.RequestEndGame() && !game.RequestPause() && !game.RequestResume());
+    Check(ReferenceEquals(result, game.Settlement));
 }
 
 // 连续运行多局并返回首页，验证每局的资金、索引、倒计时和成交记录重新初始化。

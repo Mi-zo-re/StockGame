@@ -16,6 +16,7 @@ public static class PriceGenerator
     public static IReadOnlyList<PricePoint> Generate(GameConfig config, int seed)
     {
         config.Validate();
+        var settings = config.Market;
         var random = new Random(seed);
         var points = new List<PricePoint> { new(TimeSpan.Zero, config.InitialPrice) };
         decimal price = config.InitialPrice;
@@ -30,14 +31,14 @@ public static class PriceGenerator
             var step = remaining < config.PriceUpdateInterval ? remaining : config.PriceUpdateInterval;
             if (time >= trendEnd)
             {
-                trend = random.Next(-7, 8) / 1000m;
-                trendEnd = time + TimeSpan.FromSeconds(random.Next(6, 20));
+                trend = random.Next(settings.MinTrendPermille, settings.MaxTrendPermille + 1) / 1000m;
+                trendEnd = time + TimeSpan.FromSeconds(random.Next(settings.MinTrendSeconds, settings.MaxTrendSeconds + 1));
             }
 
-            // 趋势与噪声按半秒计量。内部保留未舍入的价格，微小波动可以积累到后续报价。
-            decimal noise = ((decimal)random.NextDouble() - 0.5m) * 0.033m;
-            decimal halfSeconds = (decimal)step.Ticks / (TimeSpan.TicksPerSecond / 2);
-            price = Math.Max(config.MinimumPrice, price * (1m + (trend + noise) * halfSeconds));
+            // 按基准时长缩放趋势与噪声。内部保留未舍入的价格，微小波动可以积累到后续报价。
+            decimal noise = ((decimal)random.NextDouble() - 0.5m) * settings.NoisePeakToPeak;
+            decimal intervalRatio = (decimal)step.Ticks / settings.ReferenceInterval.Ticks;
+            price = Math.Max(config.MinimumPrice, price * (1m + (trend + noise) * intervalRatio));
             time += step;
             points.Add(new(time, decimal.Round(price, config.PriceDecimalPlaces, MidpointRounding.AwayFromZero)));
         }

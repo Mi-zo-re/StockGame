@@ -6,6 +6,8 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Remove="Tests/**/*.cs" />
+    <Compile Remove="Source/Tests/**/*.cs" />
+    <EmbeddedResource Include="Config/game.json" LogicalName="StockPrototype.game.json" />
+    <EmbeddedResource Include="Localization/zh-CN.json" LogicalName="StockPrototype.zh-CN.json" />
   </ItemGroup>
 </Project>

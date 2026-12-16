@@ -4,7 +4,7 @@ VisualStudioVersion = 17.0.31903.59
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "StockPrototype", "StockPrototype.csproj", "{67FA50A0-AA40-4048-ADAD-072EDAF8C731}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "StockPrototype.Tests", "Tests\StockPrototype.Tests.csproj", "{E12B46FD-6190-4023-8EB8-B08E037C182A}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "StockPrototype.Tests", "Source\Tests\StockPrototype.Tests.csproj", "{E12B46FD-6190-4023-8EB8-B08E037C182A}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution

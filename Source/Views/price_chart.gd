@@ -1,15 +1,15 @@
 extends Control
 ## 绘制全局和结算行情图，并提供坐标轴、折线裁剪与成交标记的共用绘制逻辑。
 
-const UI := preload("res://Views/ui.gd")
-const GRID := Color("30414f")
-const CURVE_WIDTH := 2.0
-
+const UI := preload("res://Source/Views/ui.gd")
 var _duration: float
+var _display_duration: float
 var _decimals: int
 var _points := PackedVector2Array()
 var _trades: Array = []
-var _axis_font_size := 13
+var _chart_style: Dictionary
+var _dimensions: Dictionary
+var _axis_font_size: int
 var _compact := false
 var _show_viewport := false
 var _viewport_window := Vector2.ZERO
@@ -20,22 +20,27 @@ var _viewport_window := Vector2.ZERO
 ## [param compact] 启用侧栏图规格和精简刻度，默认使用大图规格。
 func setup(config: Dictionary, compact: bool = false) -> void:
 	_duration = config.trading_duration
+	_display_duration = _duration
 	_decimals = config.price_decimals
+	_chart_style = config.ui.charts
+	_dimensions = _chart_style.compact if compact else _chart_style.regular
 	_compact = compact
 	_show_viewport = compact and config.chart.show_overview_viewport
-	_axis_font_size = 11 if compact else 13
-	custom_minimum_size = Vector2(145, 78) if compact else Vector2(240, 230)
+	_axis_font_size = int(_dimensions.axis_font_size)
+	custom_minimum_size = Vector2(_dimensions.minimum_width, _dimensions.minimum_height)
 	size_flags_vertical = Control.SIZE_EXPAND_FILL
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	clip_contents = true
 	resized.connect(queue_redraw)
 
 
-## 保存本次绘制的数据，并请求在下一次绘制回调中刷新。
-## [param data] 包含 [code]points[/code] 报价点序列和 [code]trades[/code] 成交数组。报价点的横坐标为交易秒数，纵坐标为单份价格。
-func display(data: Dictionary) -> void:
+## 保存本次绘制的数据，并请求在下一次绘制回调中刷新。[br]
+## [param data] 包含 [code]points[/code] 报价点序列和 [code]trades[/code] 成交数组。报价点的横坐标为交易秒数，纵坐标为单份价格。[br]
+## [param duration] 为结算图使用的实际结束秒数，可为零。默认值使用配置的整局时长。
+func display(data: Dictionary, duration: float = -1.0) -> void:
 	_points = data.points
 	_trades = data.trades
+	_display_duration = _duration if duration < 0.0 else duration
 	queue_redraw()
 
 
@@ -43,6 +48,7 @@ func display(data: Dictionary) -> void:
 func clear() -> void:
 	_points = PackedVector2Array()
 	_trades = []
+	_display_duration = _duration
 	_viewport_window = Vector2.ZERO
 	queue_redraw()
 
@@ -66,7 +72,9 @@ func _published_price_range() -> Vector2:
 		low = minf(low, point.y)
 		high = maxf(high, point.y)
 	# 单点和横盘时也留出纵轴范围，确保价格映射的分母大于零。
-	var padding := maxf((high - low) * 0.12, maxf(absf(high) * 0.0075, 2.0 * pow(10.0, -_decimals)))
+	var minimum_padding: float = _chart_style.minimum_price_padding_ticks * pow(10.0, -_decimals)
+	var padding := maxf((high - low) * _chart_style.price_range_padding_ratio,
+		maxf(absf(high) * _chart_style.flat_price_padding_ratio, minimum_padding))
 	return Vector2(low - padding, high + padding)
 
 
@@ -75,27 +83,34 @@ func _draw() -> void:
 	if _points.is_empty():
 		return
 	var prices := _published_price_range()
-	var last_tick := UI.seconds_text(_duration) + "s"
+	var duration := _display_duration
+	var last_tick := UI.seconds_text(duration) + "s"
+	if duration > 0.0 and last_tick == "0s":
+		last_tick = "<0.01s"
 	var plot := _plot_rect(prices, last_tick)
 	if not plot.has_area():
 		return
-	var domain := Rect2(0.0, prices.x, _duration, prices.y - prices.x)
+	# 零时长只有原点一笔报价。给投影一个非零分母，同时不生成后续时间刻度。
+	var domain := Rect2(0.0, prices.x, duration if duration > 0.0 else 1.0, prices.y - prices.x)
 	if _show_viewport and _viewport_window.y > _viewport_window.x:
-		var left := plot.position.x + _viewport_window.x / _duration * plot.size.x
-		var width := (_viewport_window.y - _viewport_window.x) / _duration * plot.size.x
-		draw_rect(Rect2(left, plot.position.y, width, plot.size.y), Color(UI.ACCENT, 0.12))
+		var left := plot.position.x + _viewport_window.x / domain.size.x * plot.size.x
+		var width := (_viewport_window.y - _viewport_window.x) / domain.size.x * plot.size.x
+		draw_rect(Rect2(left, plot.position.y, width, plot.size.y), Color(UI.ACCENT, _chart_style.viewport_highlight_opacity))
 
-	var price_divisions := 2 if _compact else 4
+	var price_divisions := int(_dimensions.price_divisions)
 	for i in range(price_divisions + 1):
 		var fraction := float(i) / price_divisions
 		_draw_y_tick(plot, fraction, _format_price(lerpf(prices.y, prices.x, fraction)))
-	var time_divisions := 2 if _compact else 6
-	for i in range(time_divisions + 1):
-		var fraction := float(i) / time_divisions
-		_draw_x_tick(plot, fraction, UI.seconds_text(_duration * fraction) + "s")
+	_draw_x_tick(plot, 0.0, "0s")
+	if duration > 0.0:
+		var configured_divisions := int(_dimensions.time_divisions)
+		var time_divisions := configured_divisions if _compact else clampi(floori(duration), 1, configured_divisions)
+		for i in range(1, time_divisions + 1):
+			var fraction := float(i) / time_divisions
+			_draw_x_tick(plot, fraction, last_tick if i == time_divisions else UI.seconds_text(duration * fraction) + "s")
 	_draw_curve(plot, domain, _points[-1].x)
-	draw_circle(_project(_points[-1], plot, domain), 3.0 if _compact else 4.0, UI.TEXT, true, -1.0, true)
-	_draw_trade_markers(plot, domain, _duration)
+	draw_circle(_project(_points[-1], plot, domain), _dimensions.point_radius, UI.TEXT, true, -1.0, true)
+	_draw_trade_markers(plot, domain, duration)
 
 
 ## 为轴标签预留空间。[br]
@@ -103,10 +118,11 @@ func _draw() -> void:
 ## [param minimum_left] 为绘图区最小左边距，允许实时图在报价变化时保持布局稳定。[br]
 ## 返回控件内有效的绘图区。空间不足时返回空矩形。
 func _plot_rect(prices: Vector2, right_tick: String, minimum_left: float = 0.0) -> Rect2:
-	var left := maxf(minimum_left, maxf(_text_width(_format_price(prices.x)), _text_width(_format_price(prices.y))) + 9.0)
-	var right := maxf(14.0, _text_width(right_tick) * 0.5 + 2.0)
-	var top := 8.0 if _compact else 13.0
-	var bottom := 17.0 if _compact else 30.0
+	var label_width := maxf(_text_width(_format_price(prices.x)), _text_width(_format_price(prices.y)))
+	var left := maxf(minimum_left, label_width + _chart_style.price_axis_label_padding)
+	var right := maxf(_chart_style.time_axis_minimum_right_padding, _text_width(right_tick) * 0.5 + _chart_style.time_axis_label_padding)
+	var top: float = _dimensions.plot_top
+	var bottom: float = _dimensions.plot_bottom
 	var extent := Vector2(size.x - left - right, size.y - top - bottom)
 	return Rect2(Vector2(left, top), extent) if extent.x > 0.0 and extent.y > 0.0 else Rect2()
 
@@ -116,8 +132,11 @@ func _plot_rect(prices: Vector2, right_tick: String, minimum_left: float = 0.0) 
 ## [param emphasized] 控制是否突出当前价格刻度。
 func _draw_y_tick(plot: Rect2, fraction: float, caption: String, emphasized: bool = false) -> void:
 	var y := plot.position.y + plot.size.y * fraction
-	draw_line(Vector2(plot.position.x, y), Vector2(plot.end.x, y), Color(UI.ACCENT, 0.4) if emphasized else GRID)
-	draw_string(get_theme_default_font(), Vector2(plot.position.x - _text_width(caption) - 6.0, y + 4.0), caption,
+	var grid_color := Color(UI.ACCENT, _chart_style.price_highlight_opacity) if emphasized else UI.BORDER
+	draw_line(Vector2(plot.position.x, y), Vector2(plot.end.x, y), grid_color)
+	var label_position := Vector2(plot.position.x - _text_width(caption) - _chart_style.price_axis_label_gap,
+		y + _chart_style.price_axis_label_baseline)
+	draw_string(get_theme_default_font(), label_position, caption,
 		HORIZONTAL_ALIGNMENT_LEFT, -1, _axis_font_size, UI.ACCENT if emphasized else UI.MUTED)
 
 
@@ -126,8 +145,9 @@ func _draw_y_tick(plot: Rect2, fraction: float, caption: String, emphasized: boo
 ## [param emphasized] 控制是否突出当前时间参考线。
 func _draw_x_tick(plot: Rect2, fraction: float, caption: String, emphasized: bool = false) -> void:
 	var x := plot.position.x + plot.size.x * fraction
-	draw_line(Vector2(x, plot.position.y), Vector2(x, plot.end.y), Color(UI.ACCENT, 0.5) if emphasized else GRID)
-	draw_string(get_theme_default_font(), Vector2(x - _text_width(caption) * 0.5, plot.end.y + (13.0 if _compact else 20.0)), caption,
+	var grid_color := Color(UI.ACCENT, _chart_style.time_highlight_opacity) if emphasized else UI.BORDER
+	draw_line(Vector2(x, plot.position.y), Vector2(x, plot.end.y), grid_color)
+	draw_string(get_theme_default_font(), Vector2(x - _text_width(caption) * 0.5, plot.end.y + _dimensions.time_label_baseline), caption,
 		HORIZONTAL_ALIGNMENT_LEFT, -1, _axis_font_size, UI.ACCENT if emphasized else UI.MUTED)
 
 
@@ -160,7 +180,7 @@ func _draw_curve(plot: Rect2, domain: Rect2, known_until: float, held_price: flo
 	var segments := _curve_segments(domain, known_until, held_price)
 	if segments.is_empty():
 		return
-	var width := 1.4 if _compact else CURVE_WIDTH
+	var width: float = _dimensions.curve_width
 	for i in range(segments.size()):
 		segments[i] = _project(segments[i], plot, domain)
 	draw_multiline(segments, UI.TEXT, width, true)
@@ -174,12 +194,15 @@ func _draw_trade_markers(plot: Rect2, domain: Rect2, known_until: float) -> void
 	if _trades.is_empty():
 		return
 	var boundary := PackedVector2Array([plot.position, Vector2(plot.end.x, plot.position.y), plot.end, Vector2(plot.position.x, plot.end.y)])
-	var half_width := 3.5 if _compact else 5.0
-	var height := 7.0 if _compact else 11.0
+	var half_width: float = _dimensions.trade_marker_half_width
+	var height: float = _dimensions.trade_marker_height
 
 	for trade: Dictionary in _trades:
+		# 先用原始成交秒数判断是否到时，避免坐标舍入丢失恰好发生在截止时刻的标记。
+		if float(trade.time) > known_until:
+			continue
 		var point := Vector2(trade.time, trade.price)
-		if point.x < domain.position.x or point.x > known_until or point.x > domain.end.x or point.y < domain.position.y or point.y > domain.end.y:
+		if point.x < domain.position.x or point.x > domain.end.x or point.y < domain.position.y or point.y > domain.end.y:
 			continue
 		var anchor := _project(point, plot, domain)
 		var bought: bool = trade.side == "Buy"

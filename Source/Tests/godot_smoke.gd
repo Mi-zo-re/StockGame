@@ -1,7 +1,7 @@
 extends SceneTree
 ## 驱动真实 Godot 场景完成一次实时交易流程，验证界面、账户、结算和重开之间的连通性。
 
-const TradingChart := preload("res://Views/trading_chart.gd")
+const TradingChart := preload("res://Source/Views/trading_chart.gd")
 
 var _failures := 0
 var _controller: Node
@@ -17,7 +17,7 @@ func _initialize() -> void:
 ## 实例化主场景，通过按钮信号走完交易和结算流程，然后用进程退出码报告测试结果。
 ## 命令行有 [code]--home[/code] 时测试从结算页回到首页后开局，否则直接测试重开。
 func _run() -> void:
-	var scene: Node = load("res://Scenes/Main.tscn").instantiate()
+	var scene: Node = load("res://Source/Scenes/Main.tscn").instantiate()
 	root.add_child(scene)
 	await process_frame
 	_controller = scene.get_node("GameController")
@@ -102,6 +102,10 @@ func _run() -> void:
 	var result := _view()
 	var final_chart := _chart()
 	points = final_chart.points
+	_check(result.end_reason == "TimeExpired" and result.actual_trading_duration == 180.0
+		and result.configured_trading_duration == 180.0
+		and scene.find_child("EndReasonLabel", true, false).text.contains("时间耗尽"),
+		"natural settlement displays the reason and both durations")
 	_check(round_elapsed >= 183000 and round_elapsed < 184500, "real-time countdown plus trading deadline (%d ms)" % round_elapsed)
 	_check(points.size() == 361 and is_equal_approx(points[-1].x, 180.0) and
 		is_equal_approx(float(result.market_price), points[-1].y), "all ticks including the terminal quote are present")

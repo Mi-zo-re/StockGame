@@ -10,5 +10,6 @@
     <Compile Include="../Core/*.cs" Link="Core/%(Filename)%(Extension)" />
     <Compile Include="../Scripts/ChartSettings.cs" Link="Presentation/ChartSettings.cs" />
     <Compile Include="../Scripts/TradingPriceViewport.cs" Link="Presentation/TradingPriceViewport.cs" />
+    <EmbeddedResource Include="../../Config/game.json" LogicalName="StockPrototype.game.json" />
   </ItemGroup>
 </Project>

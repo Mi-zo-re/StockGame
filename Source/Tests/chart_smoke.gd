@@ -1,9 +1,9 @@
 extends SceneTree
 ## 用固定报价验证实时图与全局图的坐标、裁剪和成本指示器，无需等待整局结束。
 
-const PriceChart := preload("res://Views/price_chart.gd")
-const TradingChart := preload("res://Views/trading_chart.gd")
-const UI := preload("res://Views/ui.gd")
+const PriceChart := preload("res://Source/Views/price_chart.gd")
+const TradingChart := preload("res://Source/Views/trading_chart.gd")
+const UI := preload("res://Source/Views/ui.gd")
 
 ## 记录侧栏图是否实际进入成交标记绘制，并保留原绘制行为。
 class OverviewProbe extends PriceChart:
@@ -43,7 +43,7 @@ func _initialize() -> void:
 
 ## 使用真实控件和定值行情验证自由延伸、跟随阈值、纵轴投影、裁剪、高亮及成本标记的绘制参数。进程以退出码报告结果。
 func _run() -> void:
-	var scene := load("res://Scenes/Main.tscn").instantiate() as Control
+	var scene := load("res://Source/Scenes/Main.tscn").instantiate() as Control
 	root.add_child(scene)
 	var config: Dictionary = scene.get_node("GameController").call("GetConfig")
 	var chart := TradingChartProbe.new()
