@@ -2,6 +2,7 @@ extends SceneTree
 ## 通过真实场景的视口输入验证暂停、恢复、提前结算和重开。失败时返回非零退出码。
 
 const TradingChart := preload("res://Source/Views/trading_chart.gd")
+const PriceChart := preload("res://Source/Views/price_chart.gd")
 
 var _failures := 0
 var _controller: Node
@@ -19,6 +20,7 @@ func _run() -> void:
 	root.add_child(scene)
 	await process_frame
 	_controller = scene.get_node("GameController")
+	var flow := scene.get_node("GameFlowController")
 	_controller.connect(&"ViewChanged", _track_settlement)
 	var start := scene.find_child("StartButton", true, false) as Button
 	var pause := scene.find_child("PauseButton", true, false) as Button
@@ -30,16 +32,25 @@ func _run() -> void:
 	var buy := scene.find_child("BuyButton", true, false) as Button
 	var sell := scene.find_child("SellButton", true, false) as Button
 	var live := scene.find_child("LiveChart", true, false) as TradingChart
-	var overview := scene.find_child("OverviewChart", true, false) as Control
+	var overview := scene.find_child("OverviewChart", true, false) as PriceChart
 	var result_chart := scene.find_child("SettlementChart", true, false) as Control
 	var reason := scene.find_child("EndReasonLabel", true, false) as Label
 	var duration := scene.find_child("TradingDurationLabel", true, false) as Label
 	var history := scene.find_child("TradeHistory", true, false) as ItemList
+	var event_log := scene.find_child("SettlementLifeEvents", true, false) as ItemList
 	var restart := scene.find_child("RestartButton", true, false) as Button
 	var home := scene.find_child("HomeButton", true, false) as Button
 
 	_key(KEY_ESCAPE)
-	_check(_view().state == "Ready" and not modal.visible and not pause.is_visible_in_tree(), "home ignores pause input")
+	_check(_view().is_empty() and not modal.visible and not pause.is_visible_in_tree(), "home ignores pause input")
+	scene.find_child("StartGameButton", true, false).pressed.emit()
+	var card_choice := scene.find_child("HumanCard1", true, false)
+	card_choice.find_child("SelectButton", true, false).pressed.emit()
+	scene.find_child("HumanConfirmButton", true, false).pressed.emit()
+	var human: Dictionary = flow.call("GetFlowView").human
+	var opening_price := float(human.initial_value)
+	await process_frame
+	await process_frame
 	_click(start.get_global_rect().get_center())
 	var guard := Time.get_ticks_msec() + 2500
 	while count.text == "3" and Time.get_ticks_msec() < guard:
@@ -90,7 +101,8 @@ func _run() -> void:
 	var frozen := _view()
 	var quotes := _chart()
 	var windows := Vector4(live.time_window().x, live.time_window().y, live.price_window().x, live.price_window().y)
-	var overview_window: Vector2 = overview.get("_viewport_window")
+	var overview_window := overview._visible_viewport_window()
+	var overview_duration := overview._display_duration
 	var cost := live.cost_indicator()
 	_check(frozen.state == "Paused" and frozen.previous_state == "Trading" and modal.visible, "Escape pauses trading")
 	_click(buy.get_global_rect().get_center())
@@ -103,7 +115,8 @@ func _run() -> void:
 	await create_timer(0.65).timeout
 	_check(_view() == frozen and _chart() == quotes, "mouse and direct orders cannot change paused time, quotes, account or fills")
 	_check(Vector4(live.time_window().x, live.time_window().y, live.price_window().x, live.price_window().y) == windows
-		and live.cost_indicator() == cost and overview.get("_viewport_window") == overview_window,
+		and live.cost_indicator() == cost and overview._visible_viewport_window() == overview_window
+		and overview._display_duration == overview_duration,
 		"chart windows, overview highlight and the holding cost freeze together")
 	_key(KEY_ESCAPE)
 	_check(not modal.visible and _view().state == "Trading" and _view().trading_elapsed == frozen.trading_elapsed
@@ -121,20 +134,24 @@ func _run() -> void:
 	await process_frame
 	await process_frame
 	var result := _view()
+	var elapsed_seconds := floori(float(frozen.trading_elapsed))
+	var expected_duration := "%02d:%02d" % [floori(elapsed_seconds / 60.0), elapsed_seconds % 60]
 	_check(result.state == "Settlement" and not modal.visible and _settlements == 1
 		and not pause.is_visible_in_tree() and root.gui_get_focus_owner() == restart,
 		"End opens one settlement, with no modal or pause shortcut")
 	_check(result.end_reason == "PlayerTerminated" and result.actual_trading_duration == frozen.trading_elapsed
-		and result.configured_trading_duration == 180.0 and reason.text.contains("主动结束") and duration.text.contains("/ 03:00"),
-		"settlement displays the early termination reason and actual trading duration")
+		and result.life_age == frozen.life_age and not result.is_death and reason.text.contains("主动结束")
+		and duration.text.contains(expected_duration), "settlement displays the early termination reason, age and elapsed time")
 	_check(_chart() == quotes and history.item_count == 3 and result.position == 1
 		and result.market_price == frozen.market_price
 		and is_equal_approx(float(result.equity), float(result.cash) + float(result.market_price)),
 		"settlement values the open position at the frozen quote and preserves exactly the three fills")
 	_check(result_chart.is_visible_in_tree() and result_chart.get("_display_duration") == frozen.trading_elapsed
-		and (result_chart.get("_points") as PackedVector2Array).size() < 361
+		and (result_chart.get("_points") as PackedVector2Array) == quotes.points
 		and result_chart.get_global_rect().end.y <= scene.size.y,
 		"the early chart uses the actual time span and published quotes and fits the window")
+	_check(quotes.events.size() > 0 and event_log.item_count == quotes.events.size(),
+		"published life events and their timing survive voluntary settlement")
 
 	_click(restart.get_global_rect().get_center())
 	_check(_view().state == "Countdown" and _view().end_reason == "" and _view().previous_state == ""
@@ -149,14 +166,14 @@ func _run() -> void:
 	await process_frame
 	result = _view()
 	_check(_settlements == 2 and result.end_reason == "PlayerTerminated" and result.actual_trading_duration == 0.0
-		and result.equity == "1000.00" and result.trade_count == 0 and duration.text.contains("00:00 / 03:00"),
+		and result.equity == "1000.00" and result.trade_count == 0 and duration.text.contains("00:00"),
 		"ending during countdown produces a zero-duration settlement with the opening balance")
 	_check(result_chart.get("_display_duration") == 0.0
-		and (result_chart.get("_points") as PackedVector2Array) == PackedVector2Array([Vector2(0.0, 50.0)])
+		and (result_chart.get("_points") as PackedVector2Array) == PackedVector2Array([Vector2(0.0, opening_price)])
 		and draws[0] > 0, "single-point settlement chart draws at time zero")
 	_click(home.get_global_rect().get_center())
 	_key(KEY_ESCAPE)
-	_check(_view().state == "Ready" and not modal.visible and _chart().points.is_empty(),
+	_check(_view().is_empty() and flow.call("GetFlowView").stage == "MainMenu" and not modal.visible and _chart().points.is_empty(),
 		"returning home clears the round and leaves Escape free")
 	print("PAUSE_SMOKE %s" % ("PASS" if _failures == 0 else "FAIL"))
 	quit(0 if _failures == 0 else 1)

@@ -1,5 +1,23 @@
 using StockPrototype.Core;
 using StockPrototype.Presentation;
+using System.Text.Json;
+
+if (args is ["--life-stats"])
+{
+    LifeStatistics.Print();
+    return 0;
+}
+
+if (args is ["--life-trace", var seedText])
+{
+    if (!int.TryParse(seedText, out int seed))
+    {
+        Console.Error.WriteLine("Use a 32-bit integer as the human seed.");
+        return 1;
+    }
+    LifeStatistics.PrintTrace(seed);
+    return 0;
+}
 
 var tests = new (string Name, Action Run)[]
 {
@@ -28,7 +46,17 @@ var tests = new (string Name, Action Run)[]
     ("cost overlay uses the render window and real account values", CostOverlayBoundaries),
     ("minimum follow only moves on a dead-zone break, including price jumps", MinimumFollow),
     ("batched quote playback matches incremental playback in both modes", BatchedFollow),
-    ("optional smoothing tracks its own rendered cost bounds and handles jumps", SmoothedFollow)
+    ("optional smoothing tracks its own rendered cost bounds and handles jumps", SmoothedFollow),
+    ("generated human profiles are reproducible, bounded and uniquely identified", GeneratedHumans),
+    ("run refresh preserves capital and rejects stale selections", RunSelection),
+    ("confirmed human and round are locked before initializing life at open", ConfirmedHuman),
+    ("life starts empty and consumes the exact value-age integral", LifeChecks.Integral),
+    ("fixed values determine exhaustion time independently of the maximum age", LifeChecks.Lifespan),
+    ("life anchors interpolate and market values respect only live safety bounds", LifeChecks.Valuation),
+    ("life events filter, stack, expire, skip and never execute after death", LifeChecks.Events),
+    ("life event selection observes relative weights", LifeChecks.Weights),
+    ("life outcomes are deterministic across frame cadence, pause and orders", LifeChecks.Determinism),
+    ("death writes down positions once and voluntary closure preserves market value", LifeChecks.Settlement)
 };
 
 int failures = 0;
@@ -48,6 +76,108 @@ foreach (var test in tests)
 
 Console.WriteLine($"{tests.Length - failures}/{tests.Length} passed");
 return failures == 0 ? 0 : 1;
+
+// 验证候选生成次数、连续刷新复现性，以及小数精度与交易最低价约束。
+static void GeneratedHumans()
+{
+    var settings = ReadHumanSettings();
+    var game = GameConfig.Default with { MinimumPrice = 23m };
+    settings.Validate(game);
+    var first = new HumanGenerator(settings, game, 42);
+    var replay = new HumanGenerator(settings, game, 42);
+    var initial = first.Generate(settings.CandidateCount);
+    var refreshed = first.Generate(7);
+    Equal(4, initial.Count);
+    Equal(7, refreshed.Count);
+    Equal(true, initial.SequenceEqual(replay.Generate(4)));
+    Equal(true, refreshed.SequenceEqual(replay.Generate(7)));
+    Equal(11, initial.Concat(refreshed).Select(human => human.HumanId).Distinct().Count());
+    Equal(false, initial.Select(human => human.InitialValue).SequenceEqual(refreshed.Take(4).Select(human => human.InitialValue)));
+    foreach (var human in initial.Concat(refreshed))
+    {
+        Equal(true, human.BaseFloorValue >= game.MinimumPrice && human.BaseFloorValue <= settings.MaxFloorValue);
+        Equal(true, human.BaseCeilingValue > human.BaseFloorValue && human.BaseCeilingValue <= settings.MaxCeilingValue);
+        Equal(true, human.BaseAverageValue > human.BaseFloorValue && human.BaseAverageValue < human.BaseCeilingValue);
+        Equal(true, human.InitialValue >= settings.MinInitialValue && human.InitialValue <= settings.MaxInitialValue);
+        Equal(human.InitialValue, decimal.Round(human.InitialValue, game.PriceDecimalPlaces));
+        Equal(true, human.TotalChaosPotential >= settings.MinChaosPotential && human.TotalChaosPotential <= settings.MaxChaosPotential);
+    }
+}
+
+// 验证开始挑战、重复开始、唯一选择、免费刷新及返回入口后的清理。
+static void RunSelection()
+{
+    var flow = new GameFlow(GameConfig.Default, ReadHumanSettings());
+    Equal(GameFlowStage.MainMenu, flow.Stage);
+    Equal(true, flow.StartRun(42));
+    Equal(GameFlowStage.HumanSelection, flow.Stage);
+    var run = flow.Run!;
+    Equal(42, run.RunSeed);
+    Equal(1000m, run.InitialCapital);
+    Equal(1, run.RoundIndex);
+    Equal(false, flow.StartRun(99));
+    Equal<RoundContext?>(null, flow.ConfirmHuman());
+    var original = flow.Candidates;
+    Equal(true, flow.SelectHuman(original[0].HumanId));
+    Equal(true, flow.SelectHuman(original[1].HumanId));
+    Equal(original[1].HumanId, flow.SelectedHumanId);
+    Equal(true, flow.RefreshCandidates());
+    Equal(run, flow.Run!);
+    Equal(false, flow.SelectHuman(original[1].HumanId));
+    Equal(string.Empty, flow.SelectedHumanId);
+    Equal<RoundContext?>(null, flow.ConfirmHuman());
+    flow.EndRun();
+    Equal(GameFlowStage.MainMenu, flow.Stage);
+    Equal<RunContext?>(null, flow.Run);
+    Equal(0, flow.Candidates.Count);
+    Equal(true, flow.StartRun(42));
+    Equal(false, run.RunId == flow.Run!.RunId);
+    Equal(true, original.SequenceEqual(flow.Candidates));
+}
+
+// 验证人类确认只锁定一次，交易准备无行情，倒计时结束后才按锁定初值与种子创建人生。
+static void ConfirmedHuman()
+{
+    var game = GameConfig.Default;
+    var flow = new GameFlow(game, ReadHumanSettings());
+    flow.StartRun(42);
+    var selected = flow.Candidates[2];
+    flow.SelectHuman(selected.HumanId);
+    var round = flow.ConfirmHuman()!;
+    Equal(GameFlowStage.RoundActive, flow.Stage);
+    Equal(selected, round.Human);
+    Equal(false, ReferenceEquals(selected, round.Human));
+    Equal<RoundContext?>(null, flow.ConfirmHuman());
+    Equal(false, flow.RefreshCandidates());
+    Equal(0, flow.Candidates.Count);
+    Equal(string.Empty, flow.SelectedHumanId);
+    Equal(game with { InitialPrice = selected.InitialValue }, round.TradingConfig);
+
+    var now = TimeSpan.Zero;
+    var session = new GameSession(round.TradingConfig, () => now, round.Human, LifeSimulationConfig.ReadBundled());
+    Equal(GameState.Ready, session.State);
+    Equal(0, session.PublishedPrices.Count);
+    Equal<TradeRecord?>(null, session.TryTrade(TradeSide.Buy));
+    Equal(true, session.Start(round.Human.HumanSeed));
+    Equal(GameState.Countdown, session.State);
+    Equal(selected.InitialValue, session.PublishedPrices.Single().Price);
+    Equal<HumanSimulator?>(null, session.Life);
+    now += game.CountdownDuration;
+    session.Advance();
+    Equal(selected.HumanSeed, session.Life!.Profile.HumanSeed);
+    Equal(0m, session.Life.State.Age);
+    Equal(game.InitialCapital, session.Account.Cash);
+    flow.EndRun();
+    Equal<RoundContext?>(null, flow.Round);
+    Equal<RunContext?>(null, flow.Run);
+}
+
+// 从与应用共用的独立人类 JSON 中读取内嵌候选生成配置。
+static HumanGenerationSettings ReadHumanSettings()
+{
+    using var document = JsonDocument.Parse(ConfigurationJson.ReadBundled(ConfigurationJson.HumanResourceName));
+    return ConfigurationJson.Read<HumanGenerationSettings>(document.RootElement.GetProperty("generation"));
+}
 
 // 验证待开局的账户余额、权益、空仓和行情索引，并确认此时无法成交。
 static void InitialCapital()

@@ -5,7 +5,21 @@ namespace StockPrototype.Core;
 /// <param name="Price">已按配置精度舍入的单份报价，单位为元。</param>
 public readonly record struct PricePoint(TimeSpan Time, decimal Price);
 
-/// <summary>在倒计时前用随机趋势和局部波动预生成单局行情。</summary>
+/// <summary>单轮交易读取的公开行情。由行情来源自行决定如何生成及推进。</summary>
+internal interface IRoundMarket
+{
+    /// <summary>最近正价的零基索引。</summary>
+    int Index { get; }
+    /// <summary>最近公开的可交易报价。</summary>
+    decimal Price { get; }
+    /// <summary>截至最近报价的公开行情副本。</summary>
+    IReadOnlyList<PricePoint> Published { get; }
+    /// <summary>推进至指定绝对交易时间，按逻辑顺序公开已到期报价。</summary>
+    /// <param name="elapsed">自开盘起经过的游戏时间。</param>
+    void Advance(TimeSpan elapsed);
+}
+
+/// <summary>生成旧固定时长模式的完整报价序列，供兼容调用方及交易回归测试使用。</summary>
 public static class PriceGenerator
 {
     /// <summary>根据交易配置和随机种子生成可重现的完整行情。</summary>
@@ -48,7 +62,7 @@ public static class PriceGenerator
 }
 
 /// <summary>持有已生成的行情序列，并随交易时间推进逐步公开报价。</summary>
-internal sealed class MarketSimulator
+internal sealed class MarketSimulator : IRoundMarket
 {
     private readonly PricePoint[] _points;
 

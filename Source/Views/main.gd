@@ -1,7 +1,9 @@
 extends Control
-## 主场景的界面入口。负责切换业务页面和暂停菜单，并将控件与键盘请求交给 C# 控制器。
+## 主场景的界面入口。按上层流程和单轮快照切页，将控件与键盘请求交给对应的 C# 控制器。
 
 const UI := preload("res://Source/Views/ui.gd")
+const MainMenuView := preload("res://Source/Views/main_menu_view.gd")
+const HumanSelectionView := preload("res://Source/Views/human_selection_view.gd")
 const StartView := preload("res://Source/Views/start_view.gd")
 const TradingView := preload("res://Source/Views/trading_view.gd")
 const SettlementView := preload("res://Source/Views/settlement_view.gd")
@@ -9,11 +11,16 @@ const PauseMenu := preload("res://Source/Views/pause_menu.gd")
 const PAUSE_MENU_SCENE := preload("res://Source/Scenes/PauseMenu.tscn")
 
 @onready var _controller: Node = $GameController
+@onready var _flow: Node = $GameFlowController
 
+var _menu: MainMenuView
+var _selection: HumanSelectionView
 var _start: StartView
 var _trading: TradingView
 var _settlement: SettlementView
 var _pause_menu: PauseMenu
+# 上次已渲染的阶段和行情标识，用于判断切页、焦点与重绘。
+var _last_stage := ""
 var _last_state := ""
 var _last_chart := Vector2i(-2, -1)
 var _smooth_vertical := false
@@ -39,6 +46,16 @@ func _ready() -> void:
 	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 	_smooth_vertical = config.chart.enable_vertical_smoothing
+	_menu = MainMenuView.new()
+	_menu.name = "MainMenuView"
+	_menu.setup()
+	add_child(_menu)
+	_menu.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_selection = HumanSelectionView.new()
+	_selection.name = "HumanSelectionView"
+	_selection.setup(config.human_ui)
+	add_child(_selection)
+	_selection.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_start = StartView.new()
 	_start.name = "StartView"
 	_start.setup(config)
@@ -57,16 +74,23 @@ func _ready() -> void:
 	_pause_menu = PAUSE_MENU_SCENE.instantiate() as PauseMenu
 	add_child(_pause_menu)
 
-	_start.start_requested.connect(_start_round)
+	_menu.start_requested.connect(func() -> void: _flow.call("StartRun"))
+	_menu.exit_requested.connect(func() -> void: _flow.call("ExitGame"))
+	_selection.back_requested.connect(func() -> void: _flow.call("ReturnHome"))
+	_selection.refresh_requested.connect(func() -> void: _flow.call("RefreshCandidates"))
+	_selection.select_requested.connect(func(human_id: String) -> void: _flow.call("SelectHuman", human_id))
+	_selection.confirm_requested.connect(func() -> void: _flow.call("ConfirmHuman"))
+	_start.start_requested.connect(func() -> void: _controller.call("StartRound"))
 	_trading.buy_requested.connect(func() -> void: _controller.call("Buy"))
 	_trading.sell_requested.connect(func() -> void: _controller.call("Sell"))
 	_trading.pause_requested.connect(func() -> void: _controller.call("RequestPause"))
-	_settlement.restart_requested.connect(_start_round)
-	_settlement.home_requested.connect(func() -> void: _controller.call("ReturnHome"))
+	_settlement.restart_requested.connect(func() -> void: _controller.call("RestartRound"))
+	_settlement.home_requested.connect(func() -> void: _flow.call("ReturnHome"))
 	_pause_menu.resume_requested.connect(func() -> void: _controller.call("RequestResume"))
 	_pause_menu.end_requested.connect(func() -> void: _controller.call("RequestEndGame"))
-	_controller.connect(&"ViewChanged", _refresh)
-	_refresh()
+	_flow.connect(&"FlowChanged", _refresh_flow)
+	_controller.connect(&"ViewChanged", _refresh_round)
+	_refresh_flow()
 
 
 ## 配置读取失败时显示控制器报告的错误。[br]
@@ -99,13 +123,40 @@ func _input(event: InputEvent) -> void:
 		_controller.call("RequestResume" if _last_state == "Paused" else "RequestPause")
 
 
-## 将开始页和结算页的开局请求转交给 C# 控制器。
-func _start_round() -> void:
-	_controller.call("StartRound")
+## 按上层快照切换页面。进入单轮时先同步人类资料，退出时清空视图缓存并还原焦点。
+func _refresh_flow() -> void:
+	var flow: Dictionary = _flow.call("GetFlowView")
+	var stage: String = flow.stage
+	var changed := stage != _last_stage
+	_menu.visible = stage == "MainMenu"
+	_selection.visible = stage == "HumanSelection"
+	_selection.show_candidates(flow.candidates, flow.selected_human_id)
+	if stage == "RoundActive":
+		_start.show_human(flow.human, flow.initial_capital)
+		_settlement.show_human(flow.human)
+		_refresh_round()
+	else:
+		set_process(false)
+		_start.hide()
+		_trading.hide()
+		_settlement.hide()
+		_pause_menu.set_open(false)
+		if _last_stage == "RoundActive":
+			_start.clear_human()
+			_trading.clear_round()
+			_settlement.clear_round()
+			_settlement.show_human({})
+			_last_chart = Vector2i(-2, -1)
+			_last_state = ""
+		if changed and _menu.visible:
+			_menu.focus_start()
+		elif changed and _selection.visible:
+			_selection.focus_first()
+	_last_stage = stage
 
 
-## 根据控制器快照切换页面与暂停遮罩，并同步已公开行情。暂停时保留交易页作为背景，结算时移交冻结的图表数据。
-func _refresh() -> void:
+## 根据单轮快照切页并同步行情。暂停时保留交易页作背景，结算页接收冻结的账户、报价和历史。
+func _refresh_round() -> void:
 	var view: Dictionary = _controller.call("GetView")
 	var state: String = view.state
 	var paused := state == "Paused"
@@ -125,7 +176,7 @@ func _refresh() -> void:
 		_start.focus_start()
 	elif _trading.visible:
 		_trading.show_view(view)
-		# 仅更新时间时沿用现有图表。切换阶段、新报价或新成交到达时再读取图表数据。
+		# 阶段、报价索引或成交数变化时刷新图表数据。盘中事件随触发的报价一起发布。
 		if changes_screen or chart_stamp != _last_chart:
 			_trading.show_chart(_controller.call("GetChart"))
 		_pause_menu.set_open(paused)

@@ -2,25 +2,24 @@ extends Control
 ## 绘制全局和结算行情图，并提供坐标轴、折线裁剪与成交标记的共用绘制逻辑。
 
 const UI := preload("res://Source/Views/ui.gd")
-var _duration: float
-var _display_duration: float
+var _display_duration := 0.0
 var _decimals: int
 var _points := PackedVector2Array()
 var _trades: Array = []
+var _events: Array = []
 var _chart_style: Dictionary
 var _dimensions: Dictionary
 var _axis_font_size: int
 var _compact := false
 var _show_viewport := false
+# 保存主图请求的完整窗口，绘制时按最新报价范围重新裁剪。
 var _viewport_window := Vector2.ZERO
 
 
-## 初始化横轴与报价精度，并在调整尺寸时重绘。[br]
+## 初始化报价精度、图表样式和观察窗口高亮，并在调整尺寸时重绘。[br]
 ## [param config] 为控制器提供的展示配置。[br]
 ## [param compact] 启用侧栏图规格和精简刻度，默认使用大图规格。
 func setup(config: Dictionary, compact: bool = false) -> void:
-	_duration = config.trading_duration
-	_display_duration = _duration
 	_decimals = config.price_decimals
 	_chart_style = config.ui.charts
 	_dimensions = _chart_style.compact if compact else _chart_style.regular
@@ -34,13 +33,14 @@ func setup(config: Dictionary, compact: bool = false) -> void:
 	resized.connect(queue_redraw)
 
 
-## 保存本次绘制的数据，并请求在下一次绘制回调中刷新。[br]
-## [param data] 包含 [code]points[/code] 报价点序列和 [code]trades[/code] 成交数组。报价点的横坐标为交易秒数，纵坐标为单份价格。[br]
-## [param duration] 为结算图使用的实际结束秒数，可为零。默认值使用配置的整局时长。
+## 保存本次绘图快照。新报价更新全局图的时间范围，下一帧按最新范围重新投影全部历史。[br]
+## [param data] 包含报价点、成交和人生事件。各历史项都使用交易秒数及单份价格定位。[br]
+## [param duration] 为结算图使用的实际结束秒数，可为零。省略时横轴止于最新公开报价，无报价时为零。
 func display(data: Dictionary, duration: float = -1.0) -> void:
 	_points = data.points
 	_trades = data.trades
-	_display_duration = _duration if duration < 0.0 else duration
+	_events = data.get("events", [])
+	_display_duration = duration if duration >= 0.0 else (0.0 if _points.is_empty() else _points[-1].x)
 	queue_redraw()
 
 
@@ -48,19 +48,23 @@ func display(data: Dictionary, duration: float = -1.0) -> void:
 func clear() -> void:
 	_points = PackedVector2Array()
 	_trades = []
-	_display_duration = _duration
+	_events = []
+	_display_duration = 0.0
 	_viewport_window = Vector2.ZERO
 	queue_redraw()
 
 
-## 更新侧栏全局图的观察窗口高亮。[br]
-## [param window] 的 X 和 Y 分别是实时图当前的绝对起止秒数。高亮取该窗口与本局时间范围的交集。
+## 保存侧栏图要高亮的实时窗口，绘制时再与当时的报价范围求交集。[br]
+## [param window] 的 X 和 Y 分别是实时图当前的绝对起止秒数。
 func set_viewport_window(window: Vector2) -> void:
-	if _show_viewport:
-		var visible := window.clamp(Vector2.ZERO, Vector2(_duration, _duration))
-		if visible != _viewport_window:
-			_viewport_window = visible
-			queue_redraw()
+	if _show_viewport and window != _viewport_window:
+		_viewport_window = window
+		queue_redraw()
+
+
+## 返回实时窗口在当前横轴内的可见区间。两端重合时跳过高亮绘制。
+func _visible_viewport_window() -> Vector2:
+	return _viewport_window.clamp(Vector2.ZERO, Vector2(_display_duration, _display_duration))
 
 
 ## 根据已公开报价计算全局图价格范围，包含单点和横盘时的留白。
@@ -92,9 +96,10 @@ func _draw() -> void:
 		return
 	# 零时长只有原点一笔报价。给投影一个非零分母，同时不生成后续时间刻度。
 	var domain := Rect2(0.0, prices.x, duration if duration > 0.0 else 1.0, prices.y - prices.x)
-	if _show_viewport and _viewport_window.y > _viewport_window.x:
-		var left := plot.position.x + _viewport_window.x / domain.size.x * plot.size.x
-		var width := (_viewport_window.y - _viewport_window.x) / domain.size.x * plot.size.x
+	var visible_window := _visible_viewport_window()
+	if _show_viewport and visible_window.y > visible_window.x:
+		var left := plot.position.x + visible_window.x / domain.size.x * plot.size.x
+		var width := (visible_window.y - visible_window.x) / domain.size.x * plot.size.x
 		draw_rect(Rect2(left, plot.position.y, width, plot.size.y), Color(UI.ACCENT, _chart_style.viewport_highlight_opacity))
 
 	var price_divisions := int(_dimensions.price_divisions)
@@ -110,7 +115,23 @@ func _draw() -> void:
 			_draw_x_tick(plot, fraction, last_tick if i == time_divisions else UI.seconds_text(duration * fraction) + "s")
 	_draw_curve(plot, domain, _points[-1].x)
 	draw_circle(_project(_points[-1], plot, domain), _dimensions.point_radius, UI.TEXT, true, -1.0, true)
+	_draw_event_markers(plot, domain, duration)
+	# 保留逐笔成交的真实时间。全局图延伸到成交时刻后，标记自然进入绘图区。
 	_draw_trade_markers(plot, domain, duration)
+
+
+## 用菱形标出窗口内已发生的人生事件。[br]
+## [param plot] 为可绘制矩形，[param domain] 为时间和价格窗口，[param known_until] 为已公开的最晚秒数。
+func _draw_event_markers(plot: Rect2, domain: Rect2, known_until: float) -> void:
+	var radius: float = _dimensions.point_radius
+	for event: Dictionary in _events:
+		var point := Vector2(event.time, event.price)
+		if float(event.time) > known_until or not domain.has_point(point):
+			continue
+		var center := _project(point, plot, domain)
+		draw_colored_polygon(PackedVector2Array([
+			center + Vector2(0, -radius), center + Vector2(radius, 0),
+			center + Vector2(0, radius), center + Vector2(-radius, 0)]), UI.SECONDARY_BUTTON)
 
 
 ## 为轴标签预留空间。[br]

@@ -1,0 +1,37 @@
+{
+  "seconds_per_year": 2.25,
+  "price_update_interval": 0.5,
+  "minimum_lifespan": 5,
+  "maximum_lifespan": 120,
+  "minimum_live_value": 1,
+  "safety_maximum_value": 160,
+  "base_volatility": 6,
+  "mean_reversion_strength": 0.7,
+  "initial_event_age_range": { "min": 2, "max": 5 },
+  "event_interval_range": { "min": 2, "max": 5 },
+  "anchor_modifier_limits": { "min": -0.55, "max": 0.70 },
+  "volatility_modifier_limits": { "min": -0.70, "max": 1.50 },
+  "country_trend": [
+    { "age": 0, "multiplier": 0.60 },
+    { "age": 20, "multiplier": 0.85 },
+    { "age": 40, "multiplier": 1.20 },
+    { "age": 60, "multiplier": 1.30 },
+    { "age": 80, "multiplier": 0.85 },
+    { "age": 100, "multiplier": 0.50 },
+    { "age": 120, "multiplier": 0.30 }
+  ],
+  "event_pool": [
+    { "event_id": "talent", "event_name": "life_talent", "description": "life_talent_desc", "minimum_age": 2, "maximum_age": 18, "base_weight": 4, "allow_repeat": false, "instant_value_shock": 0.14, "anchor_modifier": 0.15, "volatility_modifier": 0, "effect_duration_years": 7 },
+    { "event_id": "family", "event_name": "life_family", "description": "life_family_desc", "minimum_age": 2, "maximum_age": 55, "base_weight": 3, "allow_repeat": false, "instant_value_shock": -0.21, "anchor_modifier": 0, "volatility_modifier": 0, "effect_duration_years": 0 },
+    { "event_id": "education", "event_name": "life_education", "description": "life_education_desc", "minimum_age": 16, "maximum_age": 32, "base_weight": 5, "allow_repeat": false, "instant_value_shock": 0, "anchor_modifier": 0.24, "volatility_modifier": 0, "effect_duration_years": 9 },
+    { "event_id": "funding", "event_name": "life_funding", "description": "life_funding_desc", "minimum_age": 15, "maximum_age": 82, "base_weight": 2, "allow_repeat": false, "instant_value_shock": 0.25, "anchor_modifier": 0.16, "volatility_modifier": 0.25, "effect_duration_years": 5 },
+    { "event_id": "setback", "event_name": "life_setback", "description": "life_setback_desc", "minimum_age": 22, "maximum_age": 73, "base_weight": 5, "allow_repeat": true, "instant_value_shock": -0.16, "anchor_modifier": -0.12, "volatility_modifier": 0, "effect_duration_years": 4 },
+    { "event_id": "knowledge", "event_name": "life_knowledge", "description": "life_knowledge_desc", "minimum_age": 12, "maximum_age": 95, "base_weight": 2, "allow_repeat": false, "instant_value_shock": 0.18, "anchor_modifier": 0, "volatility_modifier": 0.85, "effect_duration_years": 8 },
+    { "event_id": "dream", "event_name": "life_dream", "description": "life_dream_desc", "minimum_age": 5, "maximum_age": 120, "base_weight": 4, "allow_repeat": true, "instant_value_shock": 0, "anchor_modifier": 0, "volatility_modifier": 0.40, "effect_duration_years": 4 },
+    { "event_id": "stability", "event_name": "life_stability", "description": "life_stability_desc", "minimum_age": 2, "maximum_age": 120, "base_weight": 5, "allow_repeat": true, "instant_value_shock": 0, "anchor_modifier": 0.07, "volatility_modifier": -0.35, "effect_duration_years": 6 },
+    { "event_id": "crisis", "event_name": "life_crisis", "description": "life_crisis_desc", "minimum_age": 40, "maximum_age": 120, "base_weight": 4, "allow_repeat": true, "instant_value_shock": -0.24, "anchor_modifier": -0.19, "volatility_modifier": 0.35, "effect_duration_years": 6 },
+    { "event_id": "achievement", "event_name": "life_achievement", "description": "life_achievement_desc", "minimum_age": 25, "maximum_age": 105, "base_weight": 3, "allow_repeat": false, "instant_value_shock": 0.30, "anchor_modifier": 0.20, "volatility_modifier": 0, "effect_duration_years": 10 }
+  ],
+  "ui": { "live_event_log_height": 72 },
+  "debug_mode": false
+}

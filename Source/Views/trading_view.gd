@@ -11,11 +11,15 @@ signal pause_requested
 const UI := preload("res://Source/Views/ui.gd")
 const PriceChart := preload("res://Source/Views/price_chart.gd")
 const TradingChart := preload("res://Source/Views/trading_chart.gd")
+const LifeEventLog := preload("res://Source/Views/life_event_log.gd")
 
 var _price: Label
 var _time: Label
 var _equity: Label
 var _last_trade: Label
+var _latest_event: Label
+var _life_log: LifeEventLog
+var _life_debug: Label
 var _buy: Button
 var _sell: Button
 var _pause: Button
@@ -24,13 +28,11 @@ var _overview: PriceChart
 var _overlay: ColorRect
 var _countdown: Label
 var _values: Dictionary[String, Label] = {}
-var _duration: int
 
 
 ## 构建交易页的报价栏、双图布局、账户面板、买卖按钮和倒计时遮罩。
-## [param config] 为控制器配置字典，提供交易时长、行情间隔、小数位数、图表配置和单笔份数。
+## [param config] 提供行情间隔、图表、单笔份数和人生事件清单尺寸。
 func setup(config: Dictionary) -> void:
-	_duration = ceili(config.trading_duration)
 	for side in ["left", "top", "right", "bottom"]:
 		add_theme_constant_override("margin_" + side, int(UI.layout.page_margin))
 	var page := VBoxContainer.new()
@@ -61,6 +63,18 @@ func setup(config: Dictionary) -> void:
 	_chart.setup(config)
 	chart_body.add_child(_chart)
 	chart_body.add_child(UI.legend())
+	_latest_event = UI.label(UI.text("life_no_events"), int(UI.theme_settings.detail_font_size), UI.SECONDARY_BUTTON)
+	_latest_event.name = "LatestLifeEvent"
+	chart_body.add_child(_latest_event)
+	_life_log = LifeEventLog.new()
+	_life_log.name = "TradingLifeEvents"
+	_life_log.custom_minimum_size.y = config.life_log_height
+	chart_body.add_child(_life_log)
+	_life_log.clear_round()
+	_life_debug = UI.label("", int(UI.theme_settings.legend_font_size), UI.MUTED)
+	_life_debug.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_life_debug.hide()
+	chart_body.add_child(_life_debug)
 	var sidebar := VBoxContainer.new()
 	sidebar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sidebar.size_flags_stretch_ratio = 1.0 - chart_ratio
@@ -71,8 +85,8 @@ func setup(config: Dictionary) -> void:
 	_build_countdown(body_area)
 
 
-## 刷新倒计时、价格、剩余时间与账户，并按阶段切换暂停和交易控件。
-## [param view] 为控制器的页面快照，包含交易阶段、经过和剩余秒数、账户展示数据、买卖可用性及主图纵轴状态。
+## 刷新倒计时、价格、年龄、经过时间与账户，并按阶段切换暂停和交易控件。
+## [param view] 为控制器快照，包含阶段、年龄、开盘后的经过秒数、倒计时余量、账户、买卖可用性及主图纵轴状态。
 func show_view(view: Dictionary) -> void:
 	_chart.set_quote(view)
 	show_trading_time(view.trading_elapsed)
@@ -80,8 +94,9 @@ func show_view(view: Dictionary) -> void:
 	_overlay.visible = in_countdown
 	if in_countdown:
 		_countdown.text = str(view.seconds)
-	var seconds: int = _duration if in_countdown else view.seconds
-	_time.text = "%02d:%02d" % [floori(seconds / 60.0), seconds % 60]
+	var seconds := floori(view.trading_elapsed)
+	_time.text = UI.text("life_clock") % [view.life_age, floori(seconds / 60.0), seconds % 60]
+	_show_life_debug(view.life_debug, view.life_average)
 	_price.text = UI.money(view.market_price)
 	_equity.text = UI.money(view.equity)
 	_values.cash.text = UI.money(view.cash)
@@ -98,11 +113,17 @@ func show_view(view: Dictionary) -> void:
 	_pause.disabled = view.state != "Countdown" and view.state != "Trading"
 
 
-## 用同一份已公开行情更新实时图和全局图，并同步最近成交摘要。
-## [param data] 为控制器图表字典，包含 [code]points[/code] 报价坐标和按时间排列的 [code]trades[/code] 成交数组。
+## 用同一份已公开行情更新双图、事件日志和最近成交摘要。全局图横轴随最后一笔公开报价延伸。
+## [param data] 包含报价坐标、成交数组及按时间排列的人生事件。
 func show_chart(data: Dictionary) -> void:
 	_chart.display(data)
 	_overview.display(data)
+	var events: Array = data.events
+	_life_log.show_events(events)
+	_latest_event.text = UI.text("life_no_events")
+	if not events.is_empty():
+		var latest: Dictionary = events.back()
+		_latest_event.text = UI.text("life_latest_event") % [latest.age, UI.text(latest.name)]
 	var trades: Array = data.trades
 	if trades.is_empty():
 		_last_trade.text = UI.text("no_recent_trade")
@@ -112,8 +133,8 @@ func show_chart(data: Dictionary) -> void:
 	_last_trade.text = UI.text("recent_trade") % [side, trade.quantity, UI.money(trade.price_text)]
 
 
-## 先同步主图时钟，再把主图计算出的实际窗口传给全局图做高亮。[br]
-## [param elapsed] 为控制器时钟的经过秒数。该方法沿用两张图已收到的公开行情。
+## 用会话时钟推进主图窗口，再将窗口传给全局图裁剪高亮。[br]
+## [param elapsed] 为开盘后经过秒数。全局图的横轴终点由报价决定，逐帧时钟仅移动观察窗口。
 func show_trading_time(elapsed: float) -> void:
 	_chart.set_trading_time(elapsed)
 	_overview.set_viewport_window(_chart.time_window())
@@ -129,10 +150,28 @@ func show_vertical_state(state: Vector3) -> void:
 func clear_round() -> void:
 	_chart.clear()
 	_overview.clear()
+	_life_log.clear_round()
+	_latest_event.text = UI.text("life_no_events")
+	_life_debug.hide()
 	_last_trade.text = UI.text("no_recent_trade")
 	_buy.disabled = true
 	_sell.disabled = true
 	_pause.hide()
+
+
+## 按开发配置显示调试快照，读取数据不会推进人生模拟。[br]
+## [param debug] 为空时隐藏调试信息，否则包含锚点、潜能、效果及条件性余寿。[br]
+## [param average] 是历史实际均价文本，年龄零时为空。
+func _show_life_debug(debug: Dictionary, average: String) -> void:
+	_life_debug.visible = not debug.is_empty()
+	if debug.is_empty():
+		return
+	var effects := PackedStringArray()
+	for key: String in debug.effects:
+		effects.append(UI.text(key))
+	_life_debug.text = UI.text("life_debug") % [debug.seed, debug.base_average, debug.base_anchor, debug.anchor,
+		debug.volatility, debug.remaining, debug.budget, debug.consumed,
+		average if not average.is_empty() else "—", debug.conditional_years, ", ".join(effects)]
 
 
 ## 构建顶部暂停按钮、报价和交易时钟，并保存后续更新使用的控件。
@@ -159,7 +198,6 @@ func _build_header(parent: Container) -> void:
 	var clock := VBoxContainer.new()
 	clock.add_theme_constant_override("separation", int(UI.layout.header_label_spacing))
 	header.add_child(clock)
-	clock.add_child(UI.label(UI.text("remaining_time"), int(UI.theme_settings.detail_font_size), UI.MUTED))
 	_time = UI.label("", int(UI.theme_settings.trading_quote_font_size), UI.ACCENT)
 	_time.name = "TradingClock"
 	_time.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT

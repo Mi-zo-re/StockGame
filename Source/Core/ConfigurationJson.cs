@@ -7,6 +7,11 @@ namespace StockPrototype.Core;
 internal static class ConfigurationJson
 {
     private const string GameResourceName = "StockPrototype.game.json";
+    /// <summary>人类功能配置在程序集中的资源名，供启动加载和独立测试共用。</summary>
+    internal const string HumanResourceName = "StockPrototype.human.json";
+    /// <summary>人生模拟配置在应用及独立工具中的资源名。</summary>
+    internal const string LifeResourceName = "StockPrototype.life.json";
+
     private static readonly JsonSerializerOptions Options = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
@@ -24,7 +29,7 @@ internal static class ConfigurationJson
         return reader.ReadToEnd();
     }
 
-    /// <summary>按项目约定将一个 JSON 区段反序列化为强类型设置。</summary>
+    /// <summary>按项目约定将 JSON 根对象或其中的区段反序列化为强类型设置。</summary>
     /// <typeparam name="T">要创建的配置类型。</typeparam>
     /// <param name="section">配置区段对应的 JSON 元素。</param>
     /// <returns>反序列化后的配置对象。</returns>

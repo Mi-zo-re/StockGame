@@ -8,6 +8,14 @@ const UI := preload("res://Source/Views/ui.gd")
 ## 记录侧栏图是否实际进入成交标记绘制，并保留原绘制行为。
 class OverviewProbe extends PriceChart:
 	var sides_drawn: Array[String] = []
+	var time_labels: Array[String] = []
+
+	## 记录横轴标签，再绘制原刻度。[br]
+	## [param plot] 为局部绘图区，[param fraction] 为横轴比例，[param caption] 为标签文本。
+	## [param emphasized] 控制是否高亮刻度。
+	func _draw_x_tick(plot: Rect2, fraction: float, caption: String, emphasized: bool = false) -> void:
+		time_labels.append(caption)
+		super._draw_x_tick(plot, fraction, caption, emphasized)
 
 	## 采集时间筛选后的买卖方向，再交给实际标记绘制。[br]
 	## [param plot] 为局部绘图区，[param domain] 为实际时间和价格窗口，[param known_until] 为允许显示成交的最晚时刻。
@@ -41,7 +49,7 @@ func _initialize() -> void:
 	call_deferred("_run")
 
 
-## 使用真实控件和定值行情验证自由延伸、跟随阈值、纵轴投影、裁剪、高亮及成本标记的绘制参数。进程以退出码报告结果。
+## 使用真实控件和定值行情验证主图跟随、侧栏逐笔扩轴、纵轴投影、裁剪、高亮及成本标记。进程以退出码报告结果。
 func _run() -> void:
 	var scene := load("res://Source/Scenes/Main.tscn").instantiate() as Control
 	root.add_child(scene)
@@ -95,27 +103,51 @@ func _run() -> void:
 	var opening := chart._curve_segments(Rect2(-15, 30, 30, 40), 5.0, 45.0)
 	_check(opening.size() > 0 and opening[0] == Vector2(0, 50) and opening[-1] == Vector2(5, 45),
 		"pre-open and future regions remain empty")
+	overview.display({"points": PackedVector2Array([Vector2(0, 50)]), "trades": []})
+	await process_frame
+	await process_frame
+	_check(overview._display_duration == 0.0 and overview.time_labels == ["0s"],
+		"the opening quote only shows the origin")
+
+	overview.time_labels.clear()
 	overview.display(published)
 	var overview_prices := overview._published_price_range()
 	for elapsed: float in [0.0, 12.0]:
 		chart.set_trading_time(elapsed)
 		overview.set_viewport_window(chart.time_window())
-		_check(overview.get("_viewport_window") == Vector2(0, 24), "overview highlight is fixed before scrolling")
+		_check(overview._visible_viewport_window() == Vector2(0, 3),
+			"the live viewport highlight is limited to the published span")
+	_check(overview_prices.is_equal_approx(Vector2(43.8, 56.2)), "overview fits the published range")
+	var orders := [
+		{"time": 1.2, "price": 55.0, "side": "Buy"}, {"time": 3.2, "price": 45.0, "side": "Sell"}
+	]
+	overview.display({"points": published.points, "trades": orders})
+	await process_frame
+	await process_frame
+	_check(overview._display_duration == 3.0 and overview.time_labels.back() == "3s",
+		"an order between quotes does not extend the time axis")
+	_check(overview.sides_drawn.has("Buy") and not overview.sides_drawn.has("Sell"),
+		"only trades inside the current quote span are displayed")
+	var extended_points: PackedVector2Array = published.points.duplicate()
+	extended_points.append(Vector2(4, 70))
+	overview.time_labels.clear()
+	overview.display({"points": extended_points, "trades": orders})
+	await process_frame
+	await process_frame
+	_check(overview._display_duration == 4.0 and overview.time_labels.back() == "4s"
+		and overview._published_price_range().is_equal_approx(Vector2(42, 73)),
+		"the next quote redraws the time and price ranges")
+	_check(overview.sides_drawn.has("Sell"), "the extension brings the existing sell marker into view")
 	chart.set_trading_time(30.0)
 	overview.set_viewport_window(chart.time_window())
-	_check(overview.get("_viewport_window") == Vector2(6, 36), "overview highlight follows the live viewport")
-	chart.set_trading_time(180.0)
-	overview.set_viewport_window(chart.time_window())
-	_check(overview.get("_viewport_window") == Vector2(156, 180), "highlight clips to the end of the overview axis")
-	_check(overview_prices.is_equal_approx(Vector2(43.8, 56.2)) and overview._published_price_range() == overview_prices,
-		"overview uses only the high and low of published quotes")
-	overview.display({"points": published.points, "trades": [
-		{"time": 1.2, "price": 55.0, "side": "Buy"}, {"time": 3.2, "price": 45.0, "side": "Sell"}
-	]})
-	await process_frame
-	await process_frame
-	_check(overview.sides_drawn.has("Buy") and overview.sides_drawn.has("Sell"),
-		"compact overview renders both trade markers, including orders between quotes")
+	_check(overview._visible_viewport_window() == Vector2(4, 4), "a window beyond the quotes has no highlight")
+	extended_points.append(Vector2(30, 50))
+	overview.display({"points": extended_points, "trades": orders})
+	_check(overview._visible_viewport_window() == Vector2(6, 30),
+		"a quote update reclips the requested viewport to the new extent")
+	overview.clear()
+	_check(overview._display_duration == 0.0 and overview._visible_viewport_window() == Vector2.ZERO,
+		"clearing resets the overview to a zero-length axis")
 
 	chart.set_trading_time(5.0)
 	var cases := [
