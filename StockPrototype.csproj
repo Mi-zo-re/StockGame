@@ -8,6 +8,8 @@
   <ItemGroup>
     <Compile Remove="Source/Tests/**/*.cs" />
     <EmbeddedResource Include="Config/game.json" LogicalName="StockPrototype.game.json" />
+    <EmbeddedResource Include="Config/human.json" LogicalName="StockPrototype.human.json" />
+    <EmbeddedResource Include="Config/life.json" LogicalName="StockPrototype.life.json" />
     <EmbeddedResource Include="Localization/zh-CN.json" LogicalName="StockPrototype.zh-CN.json" />
   </ItemGroup>
 </Project>

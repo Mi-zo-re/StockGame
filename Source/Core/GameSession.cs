@@ -3,9 +3,9 @@ namespace StockPrototype.Core;
 /// <summary>单局游戏的生命周期阶段。</summary>
 public enum GameState
 {
-    /// <summary>主界面等待玩家开局。</summary>
+    /// <summary>单轮已准备，等待玩家开始交易。</summary>
     Ready,
-    /// <summary>行情已准备好，等待倒计时结束。</summary>
+    /// <summary>初始报价已公开，等待倒计时结束。</summary>
     Countdown,
     /// <summary>行情按时公开，玩家可提交买卖指令。</summary>
     Trading,
@@ -18,46 +18,59 @@ public enum GameState
 /// <summary>触发本局结算的原因。</summary>
 public enum GameEndReason
 {
-    /// <summary>正式交易达到配置的截止时间。</summary>
+    /// <summary>兼容的固定时长行情到达配置截止点。</summary>
     TimeExpired,
     /// <summary>玩家在暂停菜单中主动结束本局。</summary>
-    PlayerTerminated
+    PlayerTerminated,
+    /// <summary>人类兑现了全部有限混沌潜能。</summary>
+    CausalExhaustion,
+    /// <summary>人类达到配置的模拟年龄上限。</summary>
+    NaturalLifespanLimit
 }
 
 /// <summary>结算时冻结的账户、已公开行情、成交记录、结束原因和时长。</summary>
 public sealed class SettlementData
 {
     /// <summary>保存结算账户与行情，复制成交列表以冻结本局记录。</summary>
-    /// <param name="account">按最终报价估值的账户快照。</param>
-    /// <param name="prices">市场模块复制的只读行情，截止到最后一笔已公开报价。</param>
+    /// <param name="account">按结算价估值的账户快照，死亡结算价为零。</param>
+    /// <param name="prices">独立只读的结算图数据。死亡时含用于绘图的终止点。</param>
     /// <param name="trades">按成交顺序排列的账户记录，可以是实时只读视图。</param>
     /// <param name="endReason">触发结算的原因。</param>
     /// <param name="actualTradingDuration">已进行的正式交易时长，排除倒计时与暂停。</param>
-    /// <param name="configuredTradingDuration">本局原定的正式交易时长。</param>
+    /// <param name="configuredTradingDuration">固定行情的截止时长，或最高寿命折算的时长上限。</param>
+    /// <param name="lastMarketPrice">死亡或主动结束前最后仍可交易的报价。</param>
+    /// <param name="lifeAge">生命周期模式实际结束年龄，旧固定行情模式为零。</param>
     internal SettlementData(AccountSnapshot account, IReadOnlyList<PricePoint> prices, IReadOnlyList<TradeRecord> trades,
-        GameEndReason endReason, TimeSpan actualTradingDuration, TimeSpan configuredTradingDuration)
+        GameEndReason endReason, TimeSpan actualTradingDuration, TimeSpan configuredTradingDuration,
+        decimal lastMarketPrice, decimal lifeAge)
     {
         Account = account;
         Prices = prices;
-        // 行情已由市场模块复制。成交记录是账户列表的实时视图，结算时需要单独复制。
+        // 调用方提供独立行情快照。成交记录来自账户的实时视图，需要单独复制。
         Trades = Array.AsReadOnly(trades.ToArray());
         EndReason = endReason;
         ActualTradingDuration = actualTradingDuration;
         ConfiguredTradingDuration = configuredTradingDuration;
+        LastMarketPrice = lastMarketPrice;
+        LifeAge = lifeAge;
     }
 
     /// <summary>按结算报价估值后的账户快照。</summary>
     public AccountSnapshot Account { get; }
-    /// <summary>从开盘到截止时刻的完整报价序列。</summary>
+    /// <summary>结算行情。死亡时含独立于交易市场的估值终止点。</summary>
     public IReadOnlyList<PricePoint> Prices { get; }
     /// <summary>按发生顺序冻结的全部成功成交。</summary>
     public IReadOnlyList<TradeRecord> Trades { get; }
-    /// <summary>本局是到时结束还是由玩家主动结束。</summary>
+    /// <summary>记录主动结束、因果耗竭、自然寿终或固定模式到期。</summary>
     public GameEndReason EndReason { get; }
     /// <summary>本局实际进行的正式交易时长。倒计时期间结束时为零。</summary>
     public TimeSpan ActualTradingDuration { get; }
-    /// <summary>本局原定的正式交易时长。</summary>
+    /// <summary>固定行情的截止时长，或最高寿命折算的时长上限。</summary>
     public TimeSpan ConfiguredTradingDuration { get; }
+    /// <summary>终止估值前最后有效的每份市场价格。</summary>
+    public decimal LastMarketPrice { get; }
+    /// <summary>结束时的人类年龄。旧固定行情模式没有模拟年龄。</summary>
+    public decimal LifeAge { get; }
 }
 
 /// <summary>协调单局阶段、行情公开、买卖和结算，供 Godot 入口与独立测试使用。</summary>
@@ -67,11 +80,14 @@ public sealed class GameSession
     private readonly Func<TimeSpan> _clock;
     private readonly Func<GameConfig, int, IReadOnlyList<PricePoint>> _generatePrices;
     private TradingAccount _account;
-    private MarketSimulator? _market;
+    private readonly HumanProfile? _human;
+    private readonly LifeSimulationConfig? _lifeConfig;
+    private readonly IReadOnlyList<PricePoint> _openingQuote;
+    private IRoundMarket? _market;
     private TimeSpan _tradingStart;
     private TimeSpan _pausedAt;
 
-    /// <summary>验证配置并创建处于等待状态的交易会话。</summary>
+    /// <summary>验证配置并创建处于等待状态的固定时长会话，供兼容调用和确定性测试使用。</summary>
     /// <param name="config">会话各局共用的交易配置。</param>
     /// <param name="clock">返回同一时间基准下的单调时间，用于倒计时、行情和成交。</param>
     /// <param name="generatePrices">接收配置和种子的行情工厂。为 <see langword="null"/> 时使用默认生成器。</param>
@@ -83,7 +99,20 @@ public sealed class GameSession
         Config = config;
         _clock = clock;
         _generatePrices = generatePrices ?? PriceGenerator.Generate;
+        _openingQuote = Array.AsReadOnly(new[] { new PricePoint(TimeSpan.Zero, config.InitialPrice) });
         _account = new(config);
+    }
+
+    /// <summary>创建人类生命周期交易会话，确认阶段只准备账户，倒计时结束才创建模拟器。</summary>
+    /// <param name="config">派生自人类初值、Run 本金的交易配置。</param>
+    /// <param name="clock">同一基准下的单调时钟。</param>
+    /// <param name="human">已确认的人类配置。</param>
+    /// <param name="lifeConfig">已校验的人生模拟配置。</param>
+    internal GameSession(GameConfig config, Func<TimeSpan> clock, HumanProfile human, LifeSimulationConfig lifeConfig)
+        : this(config, clock)
+    {
+        _human = human;
+        _lifeConfig = lifeConfig;
     }
 
     /// <summary>用于初始化账户、生成行情和计时的配置。</summary>
@@ -96,19 +125,25 @@ public sealed class GameSession
     public TimeSpan TradingElapsed { get; private set; }
     /// <summary>距离开盘的剩余时间，倒计时暂停时保留，开始交易或结算后为零。</summary>
     public TimeSpan CountdownRemaining { get; private set; }
-    /// <summary>最近公开报价的零基索引。行情尚未初始化时为 <c>-1</c>。</summary>
-    public int MarketIndex => _market?.Index ?? -1;
-    /// <summary>截至当前索引的公开行情副本。等待开局时为空。</summary>
-    public IReadOnlyList<PricePoint> PublishedPrices => _market?.Published ?? Array.Empty<PricePoint>();
+    /// <summary>最近公开报价的零基索引。准备阶段为 <c>-1</c>，倒计时的开盘价为 <c>0</c>。</summary>
+    public int MarketIndex => _market?.Index ?? (State == GameState.Ready ? -1 : 0);
+    /// <summary>截至当前索引的公开行情副本。准备阶段为空，人生模式倒计时期间只有开盘价。</summary>
+    public IReadOnlyList<PricePoint> PublishedPrices => _market?.Published
+        ?? (State == GameState.Ready ? Array.Empty<PricePoint>() : _openingQuote);
+    /// <summary>已开始的生命周期模拟。确认与倒计时期间为空。</summary>
+    internal HumanSimulator? Life => _market as HumanSimulator;
+    /// <summary>模拟允许推进的最长时间，主图也据此预留时间标签宽度。</summary>
+    internal TimeSpan ReferenceDuration => _lifeConfig?.ReferenceDuration ?? Config.TradingDuration;
     /// <summary>当前账户的成交记录只读视图，随着本局成交而更新。</summary>
     public IReadOnlyList<TradeRecord> Trades => _account.Trades;
     /// <summary>按最近公开报价估值的账户快照。行情尚未初始化时采用初始报价。</summary>
+    /// <remarks>结算后的终止估值由 <see cref="SettlementData.Account"/> 提供。</remarks>
     public AccountSnapshot Account => _account.Snapshot(_market?.Price ?? Config.InitialPrice);
     /// <summary>本局结算快照，生成前以及离开本局后为 <see langword="null"/>。</summary>
     public SettlementData? Settlement { get; private set; }
 
-    /// <summary>准备一局的新行情与账户，然后进入倒计时。</summary>
-    /// <param name="seed">传给行情工厂的随机种子，用于重现报价序列。</param>
+    /// <summary>清理上一轮并以初始资金进入倒计时。人生模拟在开盘时由确认的人类配置初始化。</summary>
+    /// <param name="seed">兼容固定行情使用的种子。人生模式直接读取锁定的人类种子。</param>
     /// <returns>等待或结算阶段成功开局时返回 <see langword="true"/>。已有一局进行时返回 <see langword="false"/>。</returns>
     /// <exception cref="ArgumentException">行情工厂返回的序列未通过市场校验。</exception>
     public bool Start(int seed)
@@ -116,10 +151,10 @@ public sealed class GameSession
         if (State is not (GameState.Ready or GameState.Settlement))
             return false;
 
-        var market = new MarketSimulator(Config, _generatePrices(Config, seed));
+        var market = _human is null ? new MarketSimulator(Config, _generatePrices(Config, seed)) : null;
         ClearRound();
         _market = market;
-        // 行情准备完成后才开始计时，给玩家完整的倒计时。
+        // 完成账户和开盘报价的准备后才开始计时，给玩家完整的倒计时。
         _tradingStart = _clock() + Config.CountdownDuration;
         CountdownRemaining = Config.CountdownDuration;
         State = GameState.Countdown;
@@ -139,7 +174,7 @@ public sealed class GameSession
     }
 
     /// <summary>同步请求时刻的游戏进度，并冻结仍在倒计时或交易中的本局。</summary>
-    /// <returns>进入暂停时为 <see langword="true"/>。当前阶段不允许暂停或已到截止时间时为 <see langword="false"/>。</returns>
+    /// <returns>进入暂停时为 <see langword="true"/>。阶段限制或同步后已经结束时为 <see langword="false"/>。</returns>
     public bool RequestPause()
     {
         if (State is not (GameState.Countdown or GameState.Trading))
@@ -163,6 +198,7 @@ public sealed class GameSession
         if (State != GameState.Paused)
             return false;
 
+        // 将开盘基准整体顺延，恢复后年龄、事件和下一笔报价沿用暂停时的逻辑进度。
         _tradingStart += _clock() - _pausedAt;
         State = PreviousState!.Value;
         PreviousState = null;
@@ -181,7 +217,7 @@ public sealed class GameSession
         return true;
     }
 
-    /// <summary>读取当前单调时间，推进阶段与已到时的报价，并在交易截止时生成结算快照。</summary>
+    /// <summary>读取当前单调时间，推进阶段与到期报价，检测死亡或兼容模式到期后结算。</summary>
     public void Advance()
     {
         if (State is GameState.Countdown or GameState.Trading)
@@ -199,14 +235,22 @@ public sealed class GameSession
                 return;
 
             CountdownRemaining = TimeSpan.Zero;
+            if (_human is not null)
+                _market = new HumanSimulator(_human, _lifeConfig!, Config);
             State = GameState.Trading;
         }
 
         // 以预定开盘时刻计算经过时间。帧延迟跨过开盘时，首帧直接补上应公开的行情。
-        long elapsedTicks = Math.Clamp((now - _tradingStart).Ticks, TradingElapsed.Ticks, Config.TradingDuration.Ticks);
+        long elapsedTicks = Math.Clamp((now - _tradingStart).Ticks, TradingElapsed.Ticks, ReferenceDuration.Ticks);
         TradingElapsed = TimeSpan.FromTicks(elapsedTicks);
         _market!.Advance(TradingElapsed);
-        if (TradingElapsed == Config.TradingDuration)
+        if (Life?.State is { DeathCause: { } cause, DeathTime: { } deathTime })
+        {
+            // 低帧率可能跨过死亡时点，结算应使用实际死亡时长。
+            TradingElapsed = deathTime;
+            Settle(cause);
+        }
+        else if (_human is null && TradingElapsed == Config.TradingDuration)
             Settle(GameEndReason.TimeExpired);
     }
 
@@ -221,21 +265,34 @@ public sealed class GameSession
     /// <returns>成功时返回逐笔成交记录。阶段或账户条件不允许成交时返回 <see langword="null"/>。</returns>
     public TradeRecord? TryTrade(TradeSide side)
     {
-        // 点击可能先于下一帧到达。先补齐行情，若已截止则直接进入结算。
+        // 点击可能先于下一帧到达。先同步报价和死亡状态，再按当前正价尝试成交。
         Advance();
         return State == GameState.Trading
             ? _account.TryTrade(side, _market!.Price, TradingElapsed, MarketIndex)
             : null;
     }
 
-    /// <summary>冻结当前行情及按最后一笔公开报价估值的账户，并结束本局。只接受一次结算。</summary>
-    /// <param name="reason">触发结算的原因，由截止时间或玩家请求确定。</param>
+    /// <summary>冻结行情和账户。死亡终止估值归零，主动结束按最后公开价估值。</summary>
+    /// <param name="reason">已判定的死亡、主动结束或兼容模式到期原因。</param>
     private void Settle(GameEndReason reason)
     {
         if (Settlement is not null)
             return;
 
-        Settlement = new(Account, _market!.Published, Trades, reason, TradingElapsed, Config.TradingDuration);
+        decimal lastPrice = _market?.Price ?? Config.InitialPrice;
+        var prices = PublishedPrices;
+        decimal valuation = lastPrice;
+        if (reason is GameEndReason.CausalExhaustion or GameEndReason.NaturalLifespanLimit)
+        {
+            valuation = 0m;
+            // 两个终止点共用死亡时刻，结算图画出垂直归零。市场与成交记录沿用真实的正价历史。
+            prices = Array.AsReadOnly(prices.Concat(new[]
+            {
+                new PricePoint(TradingElapsed, lastPrice), new PricePoint(TradingElapsed, 0m)
+            }).ToArray());
+        }
+        Settlement = new(_account.Snapshot(valuation), prices, Trades, reason, TradingElapsed, ReferenceDuration,
+            lastPrice, Life?.State.Age ?? 0m);
         PreviousState = null;
         _pausedAt = TimeSpan.Zero;
         CountdownRemaining = TimeSpan.Zero;

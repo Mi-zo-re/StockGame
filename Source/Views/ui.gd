@@ -136,14 +136,15 @@ static func value_row(parent: Container, title: String) -> Label:
 	return value
 
 
-## 创建行情、买入和卖出的颜色及符号说明。
-## 返回包含三项图例的 [HBoxContainer]。
+## 创建行情、买入、卖出和人生事件的颜色及符号说明。
+## 返回包含四项图例的 [HBoxContainer]。
 static func legend() -> HBoxContainer:
 	var row := HBoxContainer.new()
 	var font_size := int(theme_settings.legend_font_size)
 	row.add_child(label(text("legend_price"), font_size, TEXT))
 	row.add_child(label(text("legend_buy"), font_size, ACCENT))
 	row.add_child(label(text("legend_sell"), font_size, LOSS))
+	row.add_child(label(text("legend_event"), font_size, SECONDARY_BUTTON))
 	return row
 
 

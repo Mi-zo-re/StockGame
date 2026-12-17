@@ -11,5 +11,7 @@
     <Compile Include="../Scripts/ChartSettings.cs" Link="Presentation/ChartSettings.cs" />
     <Compile Include="../Scripts/TradingPriceViewport.cs" Link="Presentation/TradingPriceViewport.cs" />
     <EmbeddedResource Include="../../Config/game.json" LogicalName="StockPrototype.game.json" />
+    <EmbeddedResource Include="../../Config/human.json" LogicalName="StockPrototype.human.json" />
+    <EmbeddedResource Include="../../Config/life.json" LogicalName="StockPrototype.life.json" />
   </ItemGroup>
 </Project>

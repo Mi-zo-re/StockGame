@@ -16,16 +16,19 @@ enum CostIndicator {
 }
 
 var _chart_settings: Dictionary
+# 用公开参考时长估算刻度标签宽度，投影范围由 time_window() 计算。
+var _reference_duration: float
 var _time := 0.0
 var _quote: Dictionary = {}
 var _vertical_state := Vector3.ZERO
 
 
 ## 初始化实时图。调用方须在开始传入报价或设置时钟之前调用。[br]
-## [param config] 为控制器配置字典，含游戏时长、报价精度和 [code]chart[/code] 子字典中的时间窗、价格半幅、刻度及成本显示设置。[br]
+## [param config] 提供预留横轴标签宽度的参考时长、报价精度和主图设置。[br]
 ## [param compact] 控制基类的布局尺寸和刻度字号，交易页使用默认的大图规格。
 func setup(config: Dictionary, compact: bool = false) -> void:
 	_chart_settings = config.chart
+	_reference_duration = config.trading_duration
 	super.setup(config, compact)
 
 
@@ -98,7 +101,7 @@ func _draw() -> void:
 	var width: float = _chart_settings.horizontal_duration
 	var reserved_price := _format_price(_chart_style.live_axis_reserved_price)
 	var minimum_left: float = _text_width(reserved_price) + _chart_style.price_axis_label_padding
-	var plot := _plot_rect(prices, UI.seconds_text(_duration + width) + "s", minimum_left)
+	var plot := _plot_rect(prices, UI.seconds_text(_reference_duration + width) + "s", minimum_left)
 	if not plot.has_area():
 		return
 	var domain := Rect2(times.x, prices.x, width, prices.y - prices.x)
@@ -109,6 +112,7 @@ func _draw() -> void:
 	_draw_axes(plot, domain, now)
 	# 上一笔已公开报价持续生效到下一笔公布。曲线只延伸到 NOW。
 	_draw_curve(plot, domain, _time, _quote.market_price_value)
+	_draw_event_markers(plot, domain, _time)
 	_draw_trade_markers(plot, domain, _time)
 	_draw_cost(plot, domain)
 	draw_circle(now, _dimensions.point_radius, UI.TEXT, true, -1.0, true)

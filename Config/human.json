@@ -1,0 +1,17 @@
+{
+  "generation": {
+    "candidate_count": 4,
+    "min_floor_value": 15.00,
+    "max_floor_value": 29.00,
+    "min_initial_value": 40.00,
+    "max_initial_value": 60.00,
+    "min_ceiling_value": 75.00,
+    "max_ceiling_value": 100.00,
+    "min_chaos_potential": 2400,
+    "max_chaos_potential": 4400
+  },
+  "ui": {
+    "card_columns": 4,
+    "portrait_height": 92
+  }
+}
